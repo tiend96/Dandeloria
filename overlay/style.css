@@ -284,6 +284,35 @@ body {
    also avoids a broken-image icon in OBS/CEF. Setting a src reveals the frame. */
 #strip-frame:not([src]), .duel-frame:not([src]) { display: none; }
 
+/* ── Top-5 (this week) gold shimmer frame on the player token ─────────────────── */
+/* A spinning gold conic ring sits BEHIND the round avatar (z below #strip-avatar's 1),
+   so it reads as a shimmering gold frame. Follows the token through hops/jumps since
+   it's anchored to #strip-avatar-wrap. */
+#strip-avatar-wrap.gold-rank::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  z-index: 0;
+  background: conic-gradient(from 0deg,
+    #8a6400, #ffd24a, #fff6c4, #ffd24a, #8a6400, #ffcf3f, #fff6c4, #ffcf3f, #8a6400);
+  box-shadow: 0 0 16px 3px rgba(255, 200, 60, 0.75);
+  animation: rank-spin 3.2s linear infinite;
+}
+/* A soft pulsing halo on top of the spin for extra "shimmer". */
+#strip-avatar-wrap.gold-rank::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  z-index: 0;
+  box-shadow: 0 0 10px 2px rgba(255, 230, 140, 0.85);
+  animation: rank-pulse 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes rank-spin  { to { transform: rotate(360deg); } }
+@keyframes rank-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 0.9; } }
+
 /* ── Effect bar ──────────────────────────────────────────────────────────────*/
 #effect-bar {
   height: 68px;
@@ -562,6 +591,7 @@ body {
   position: relative; width: 240px; height: 340px;
   opacity: 0;
   --rarity-color: #9fb3c8;
+  filter: drop-shadow(0 12px 20px rgba(0,0,0,0.5)); /* package depth / 3D feel */
 }
 #booster-pack.enter   { animation: pack-enter 0.48s cubic-bezier(.2,1.3,.5,1) forwards; }
 #booster-pack.shaking { animation: pack-shake 0.28s ease-in-out infinite; opacity: 1; }
@@ -581,26 +611,38 @@ body {
 
 .pack-half {
   position: absolute; left: 0; width: 100%; height: 50%; overflow: hidden;
-  background: linear-gradient(135deg,#2b5687,#4f93cf 38%,#bfe4ff 50%,#4f93cf 62%,#234a78);
+  /* Full-bleed card-pack art spanning BOTH halves (340px tall), so the rip tears it. */
+  background-image: url('assets/cards/CardPackage.png');
   background-size: 100% 340px;
+  background-repeat: no-repeat;
 }
-.pack-top    { top: 0;    border-radius: 16px 16px 0 0; background-position: top;    box-shadow: inset 0 0 30px rgba(255,255,255,.12); }
-.pack-bottom { bottom: 0; border-radius: 0 0 16px 16px; background-position: bottom; }
-.pack-seam {
-  position: absolute; top: 50%; left: -4px; right: -4px; height: 9px; transform: translateY(-50%);
-  background: repeating-linear-gradient(90deg, transparent 0 7px, rgba(255,255,255,.55) 7px 14px);
+/* Top = thin tear-off LID (~22%) with a serrated foil crimp on its TOP edge.
+   Bottom = BODY (~78%) with a serrated crimp on its BOTTOM edge. Art is full-bleed (no
+   card frame); a white crimp band fills under the teeth (clip-path also clips the ::after,
+   so the band's outer edge follows the teeth). */
+.pack-top {
+  top: 0; height: 26px; background-position: top;   /* just the top crimp → tears at the teeth */
+  clip-path: polygon(0 10px,12px 0,24px 10px,36px 0,48px 10px,60px 0,72px 10px,84px 0,96px 10px,108px 0,120px 10px,132px 0,144px 10px,156px 0,168px 10px,180px 0,192px 10px,204px 0,216px 10px,228px 0,240px 10px, 100% 100%, 0 100%);
 }
+.pack-bottom {
+  bottom: 0; height: calc(100% - 26px); background-position: bottom;
+  clip-path: polygon(0 0, 100% 0, 240px calc(100% - 10px),228px 100%,216px calc(100% - 10px),204px 100%,192px calc(100% - 10px),180px 100%,168px calc(100% - 10px),156px 100%,144px calc(100% - 10px),132px 100%,120px calc(100% - 10px),108px 100%,96px calc(100% - 10px),84px 100%,72px calc(100% - 10px),60px 100%,48px calc(100% - 10px),36px 100%,24px calc(100% - 10px),12px 100%,0 calc(100% - 10px));
+}
+/* White foil crimp band under the serrated edge (top of lid / bottom of body). */
+.pack-top::after, .pack-bottom::after {
+  content: ''; position: absolute; left: 0; right: 0; height: 20px; background: #eef4fb;
+  pointer-events: none;
+}
+.pack-top::after    { top: 0; }
+.pack-bottom::after { bottom: 0; }
+.pack-seam { display: none; } /* the card-pack art is the package; no dashed seam needed */
 .pack-sheen {
-  position: absolute; inset: 0; border-radius: 16px; mix-blend-mode: screen; pointer-events: none;
+  position: absolute; inset: 22px 0; mix-blend-mode: screen; pointer-events: none;
   background: linear-gradient(115deg, transparent 32%, rgba(255,255,255,.5) 48%, transparent 62%);
   background-size: 250% 100%; animation: sheen 2.2s linear infinite;
 }
 @keyframes sheen { from { background-position: 200% 0; } to { background-position: -70% 0; } }
-.pack-label {
-  position: absolute; inset: 0; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 6px;
-  font-size: 70px; color: #fff; text-shadow: 0 2px 10px rgba(0,0,0,.45);
-}
+.pack-label { display: none; } /* 🎴 BOOSTER text hidden — the image is the pack */
 .pack-label span { font-size: 22px; font-weight: 900; letter-spacing: 4px; }
 .pack-burst {
   position: absolute; inset: -50px; border-radius: 50%; opacity: 0; pointer-events: none;
@@ -609,13 +651,14 @@ body {
 #booster-pack.burst .pack-burst { animation: burst 0.45s ease-out forwards; }
 @keyframes burst { 0% { opacity: 0; transform: scale(.4); } 30% { opacity: 1; } 100% { opacity: 0; transform: scale(1.7); } }
 
-#booster-pack.ripping .pack-top    { animation: rip-top 0.45s ease-in forwards; }
-#booster-pack.ripping .pack-bottom { animation: rip-bottom 0.45s ease-in forwards; }
+#booster-pack.ripping .pack-top    { animation: rip-top 0.5s ease-in forwards; }
+#booster-pack.ripping .pack-bottom { animation: rip-body 0.75s ease-in forwards; }
 #booster-pack.ripping .pack-sheen,
 #booster-pack.ripping .pack-label,
 #booster-pack.ripping .pack-seam   { animation: fade-out 0.2s forwards; }
-@keyframes rip-top    { to { transform: translateY(-360px) rotate(-22deg); opacity: 0; } }
-@keyframes rip-bottom { to { transform: translateY(360px)  rotate(16deg);  opacity: 0; } }
+/* Lid tears up and away; the body holds open a beat, then quietly fades as cards emerge. */
+@keyframes rip-top  { to { transform: translate(10px,-260px) rotate(-15deg); opacity: 0; } }
+@keyframes rip-body { 0%, 38% { transform: translateY(0); opacity: 1; } 100% { transform: translateY(26px); opacity: 0; } }
 
 /* ── Revealed card ────────────────────────────────────────────────────────── */
 #reveal-wrap { grid-area: 1 / 1; opacity: 0; }

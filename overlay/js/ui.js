@@ -3,8 +3,16 @@
 let leaderboardData = { weekly: [], allTimeMoney: [], allTimeDice: [] };
 let lbHideTimer = null;
 
+// The current Top 5 by THIS WEEK's money — they get the gold shimmer frame on their
+// token + leaderboard row. Refreshed on every leaderboard broadcast.
+let topRankIds = new Set();
+function isTopRank(twitchId) { return !!twitchId && topRankIds.has(twitchId); }
+
 function updateLeaderboard(weekly, allTimeMoney, allTimeDice) {
   leaderboardData = { weekly: weekly || [], allTimeMoney: allTimeMoney || [], allTimeDice: allTimeDice || [] };
+  topRankIds = new Set((weekly || []).slice(0, 5).map((e) => e.twitch_id).filter(Boolean));
+  // If the player currently shown on the strip just entered/left the Top 5, reflect it live.
+  if (typeof refreshTokenRankGlow === 'function') refreshTokenRankGlow();
   renderLeaderboard();
 }
 

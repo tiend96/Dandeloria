@@ -16,34 +16,36 @@ export interface TileEffect {
   message: string;
 }
 
-// Soft pastel palette, keyed by tile type
-//   start  butter yellow · coin  mint · tax  rose · bonus  honey
-//   skip   apricot · roll-again (Die +1)  periwinkle · gamble  lavender
+// Icy crystal-palace palette — all cool-toned (frost blues, icy lavender/blush,
+// champagne-gold), distinguished by hue/value PLUS each tile's label/icon:
+//   start  champagne · coin  icy mint · tax  frosted blush · bonus  bright sky-cyan
+//   house  periwinkle · booster  pale blue (card-pack art) · roll-again (Die +1)  teal
+//   gamble  icy lavender · skip  slate frost · jackpot  champagne-gold · duel  cool rose
 export const BOARD: Tile[] = [
-  { id: 0,  type: 'start',      label: 'START',    color: '#FBEAA7', shadowColor: '#E0C96B', salary: 100 },
-  { id: 1,  type: 'coin',       label: '+50',      color: '#B5E8B0', shadowColor: '#88C982', coins: 50 },
-  { id: 2,  type: 'tax',        label: '-30',      color: '#F7B7B7', shadowColor: '#DB8E8E', coins: -30 },
-  { id: 3,  type: 'house',      label: '🏠',       color: '#F3D2A0', shadowColor: '#D4AC72' },
-  { id: 4,  type: 'bonus',      label: '+150',     color: '#FFD9A0', shadowColor: '#EBB777', coins: 150 },
+  { id: 0,  type: 'start',      label: 'START',    color: '#EDE2C4', shadowColor: '#CFC094', salary: 100 },
+  { id: 1,  type: 'coin',       label: '+50',      color: '#BFE6DC', shadowColor: '#8FC8BB', coins: 50 },
+  { id: 2,  type: 'tax',        label: '-30',      color: '#E6C5D5', shadowColor: '#BE93A7', coins: -30 },
+  { id: 3,  type: 'house',      label: '🏠',       color: '#C4CDEE', shadowColor: '#959FD4' },
+  { id: 4,  type: 'bonus',      label: '+150',     color: '#A6DCF0', shadowColor: '#74B4D2', coins: 150 },
   { id: 5,  type: 'booster',    label: '🎴',       color: '#CDE7FF', shadowColor: '#9BC4E8' },
-  { id: 6,  type: 'coin',       label: '+40',      color: '#B5E8B0', shadowColor: '#88C982', coins: 40 },
-  { id: 7,  type: 'tax',        label: '-50',      color: '#F7B7B7', shadowColor: '#DB8E8E', coins: -50 },
-  { id: 8,  type: 'roll-again', label: '🎲 +1',    color: '#AAC8FF', shadowColor: '#82A4E6' },
-  { id: 9,  type: 'house',      label: '🏠',       color: '#F3D2A0', shadowColor: '#D4AC72' },
-  { id: 10, type: 'gamble',     label: '?',        color: '#D9B8FF', shadowColor: '#B189E0' },
-  { id: 11, type: 'skip',       label: 'SKIP',     color: '#FFC39A', shadowColor: '#E89E6E' },
-  { id: 12, type: 'jackpot',    label: '💰',       color: '#FFD24A', shadowColor: '#E0B43A' },
-  { id: 13, type: 'duel',       label: '⚔️',       color: '#FFB3C1', shadowColor: '#E08AA0' },
-  { id: 14, type: 'tax',        label: '-45',      color: '#F7B7B7', shadowColor: '#DB8E8E', coins: -45 },
-  { id: 15, type: 'roll-again', label: '🎲 +1',    color: '#AAC8FF', shadowColor: '#82A4E6' },
+  { id: 6,  type: 'coin',       label: '+40',      color: '#BFE6DC', shadowColor: '#8FC8BB', coins: 40 },
+  { id: 7,  type: 'tax',        label: '-50',      color: '#E6C5D5', shadowColor: '#BE93A7', coins: -50 },
+  { id: 8,  type: 'roll-again', label: '🎲 +1',    color: '#ABD7E8', shadowColor: '#7AADC4' },
+  { id: 9,  type: 'house',      label: '🏠',       color: '#C4CDEE', shadowColor: '#959FD4' },
+  { id: 10, type: 'gamble',     label: '?',        color: '#D4C5F0', shadowColor: '#AB92D6' },
+  { id: 11, type: 'skip',       label: 'SKIP',     color: '#BEC8D8', shadowColor: '#929EB2' },
+  { id: 12, type: 'jackpot',    label: '💰',       color: '#F0D88C', shadowColor: '#D2B85E' },
+  { id: 13, type: 'duel',       label: '⚔️',       color: '#E3ABC0', shadowColor: '#BF839A' },
+  { id: 14, type: 'tax',        label: '-45',      color: '#E6C5D5', shadowColor: '#BE93A7', coins: -45 },
+  { id: 15, type: 'roll-again', label: '🎲 +1',    color: '#ABD7E8', shadowColor: '#7AADC4' },
   { id: 16, type: 'booster',    label: '🎴',       color: '#CDE7FF', shadowColor: '#9BC4E8' },
-  { id: 17, type: 'house',      label: '🏠',       color: '#F3D2A0', shadowColor: '#D4AC72' },
-  { id: 18, type: 'tax',        label: '-35',      color: '#F7B7B7', shadowColor: '#DB8E8E', coins: -35 },
-  { id: 19, type: 'coin',       label: '+90',      color: '#B5E8B0', shadowColor: '#88C982', coins: 90 },
-  { id: 20, type: 'skip',       label: 'SKIP',     color: '#FFC39A', shadowColor: '#E89E6E' },
-  { id: 21, type: 'house',      label: '🏠',       color: '#F3D2A0', shadowColor: '#D4AC72' },
-  { id: 22, type: 'bonus',      label: '+120',     color: '#FFD9A0', shadowColor: '#EBB777', coins: 120 },
-  { id: 23, type: 'tax',        label: '-40',      color: '#F7B7B7', shadowColor: '#DB8E8E', coins: -40 },
+  { id: 17, type: 'house',      label: '🏠',       color: '#C4CDEE', shadowColor: '#959FD4' },
+  { id: 18, type: 'tax',        label: '-35',      color: '#E6C5D5', shadowColor: '#BE93A7', coins: -35 },
+  { id: 19, type: 'coin',       label: '+90',      color: '#BFE6DC', shadowColor: '#8FC8BB', coins: 90 },
+  { id: 20, type: 'skip',       label: 'SKIP',     color: '#BEC8D8', shadowColor: '#929EB2' },
+  { id: 21, type: 'house',      label: '🏠',       color: '#C4CDEE', shadowColor: '#959FD4' },
+  { id: 22, type: 'bonus',      label: '+120',     color: '#A6DCF0', shadowColor: '#74B4D2', coins: 120 },
+  { id: 23, type: 'tax',        label: '-40',      color: '#E6C5D5', shadowColor: '#BE93A7', coins: -40 },
 ];
 
 export const BOARD_SIZE = BOARD.length; // 24

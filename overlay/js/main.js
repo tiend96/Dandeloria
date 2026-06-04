@@ -154,6 +154,7 @@ async function animateWelcome(event) {
 
   // Set up the panel with the character standing on START.
   document.getElementById('strip-avatar').src = profileImage || '';
+  applyRankGlow(event.twitchId); // new viewer won't be Top 5, but this clears any stale glow
   document.getElementById('strip-username').textContent = displayName;
   document.getElementById('strip-dice').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
@@ -191,11 +192,24 @@ async function animateWelcome(event) {
 }
 
 // ── Full roll animation sequence ──────────────────────────────────────────────
+// The twitchId currently shown on the strip — so the glow can update live if the
+// leaderboard shifts mid-animation.
+let _stripTwitchId = null;
+function applyRankGlow(twitchId) {
+  _stripTwitchId = twitchId || null;
+  refreshTokenRankGlow();
+}
+function refreshTokenRankGlow() {
+  const wrap = document.getElementById('strip-avatar-wrap');
+  if (wrap) wrap.classList.toggle('gold-rank', isTopRank(_stripTwitchId));
+}
+
 async function animateRollCore(event) {
   const { displayName, profileImage, dice, fromTile, toTile, effect, passedStart } = event;
 
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
+  applyRankGlow(event.twitchId); // Top-5-this-week → gold shimmer frame on the token
   document.getElementById('strip-username').textContent = displayName;
   document.getElementById('strip-dice').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
@@ -433,6 +447,7 @@ async function animateSkipEvent(event) {
 
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
+  applyRankGlow(event.twitchId);
   document.getElementById('strip-username').textContent = displayName;
   document.getElementById('strip-dice').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
@@ -475,6 +490,7 @@ async function animateJailAttempt(event) {
 
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
+  applyRankGlow(event.twitchId);
   document.getElementById('strip-username').textContent = displayName;
   document.getElementById('strip-dice').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
