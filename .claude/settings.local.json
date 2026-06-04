@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash",
+      "PowerShell",
+      "PowerShell(Get-ChildItem \"c:\\\\Game\" -ErrorAction SilentlyContinue; if \\(-not \\(Test-Path \"c:\\\\Game\"\\)\\) { Write-Host \"Directory is empty/new\" })",
+      "WebSearch",
+      "WebFetch(domain:dev.twitch.tv)"
+    ]
+  }
+}

@@ -1,0 +1,1058 @@
+/* ── Reset ──────────────────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  font-family: 'Nunito', sans-serif;
+  background: transparent;
+}
+
+/* ── Roll panel ──────────────────────────────────────────────────────────────
+   No background — just tiles + character floating over stream.
+   ───────────────────────────────────────────────────────────────────────── */
+#roll-panel {
+  position: fixed;
+  bottom: 0; left: 0; right: 0;
+  height: 420px;
+  transform: translateY(100%);
+  transition: transform 0.55s cubic-bezier(0.34, 1.3, 0.64, 1);
+  pointer-events: none;
+}
+
+#roll-panel.visible {
+  transform: translateY(0);
+}
+
+#panel-content {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Strip area ──────────────────────────────────────────────────────────────*/
+#strip-area {
+  flex: 1;
+  position: relative;
+  overflow: visible;          /* dice can extend above panel bounds */
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start; /* strip starts on the LEFT so the character has room to hop right */
+  padding-bottom: 16px;
+  padding-left: 160px;
+}
+
+/* ── Tile strip ──────────────────────────────────────────────────────────────*/
+#tile-strip {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  justify-content: center;
+}
+
+.strip-tile {
+  width: 180px;
+  height: 68px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 900;
+  color: rgba(0,0,0,0.75);
+  letter-spacing: 0.4px;
+  position: relative;
+  opacity: 0.25;
+  transition: opacity 0.25s ease;
+  text-shadow: 0 1px 0 rgba(255,255,255,0.3);
+  user-select: none;
+}
+
+.strip-tile-shadow {
+  position: absolute;
+  width: 180px;
+  height: 68px;
+  border-radius: 50%;
+  transform: translateY(10px);
+  opacity: 0.5;
+  filter: blur(4px);
+  pointer-events: none;
+}
+
+.strip-tile.revealed, .strip-tile.is-from { opacity: 1; }
+
+@keyframes tile-land {
+  0%   { filter: brightness(2.5) saturate(2); transform: scale(1.1); }
+  100% { filter: brightness(1)   saturate(1); transform: scale(1); }
+}
+.strip-tile.landing { animation: tile-land 0.5s ease-out forwards; }
+
+/* ── strip-token: outer positioning wrapper ──────────────────────────────────
+   JS sets: left (X center) and bottom (avatar sits above tiles)
+   translateX(-50%) keeps it centered on the X value.
+   CSS transition on left = smooth horizontal glide.
+   ───────────────────────────────────────────────────────────────────────── */
+#strip-token {
+  position: absolute;
+  width: 220px;                /* generous fixed width for centering */
+  transform: translateX(-50%);
+  transition: left 0.38s cubic-bezier(0.33, 1, 0.68, 1);
+  pointer-events: none;
+}
+
+/* ── strip-bounce: inner hop animation container ─────────────────────────────
+   scaleX/Y + translateY creates the bouncy squish.
+   X is handled by the outer wrapper — no translateX here.
+   ───────────────────────────────────────────────────────────────────────── */
+#strip-bounce {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+@keyframes strip-hop {
+  0%   { transform: translateY(0)     scaleX(1)    scaleY(1); }
+  15%  { transform: translateY(0)     scaleX(1.15) scaleY(0.85); }
+  40%  { transform: translateY(-34px) scaleX(0.9)  scaleY(1.1); }
+  68%  { transform: translateY(-34px) scaleX(0.9)  scaleY(1.1); }
+  84%  { transform: translateY(0)     scaleX(1.12) scaleY(0.88); }
+  93%  { transform: translateY(0)     scaleX(0.97) scaleY(1.03); }
+  100% { transform: translateY(0)     scaleX(1)    scaleY(1); }
+}
+
+#strip-bounce.hopping {
+  animation: strip-hop 0.42s cubic-bezier(0.33, 1, 0.68, 1) forwards;
+}
+
+/* Character jumps UP to hit the die block (Mario-style) */
+@keyframes jump-up {
+  0%   { transform: translateY(0)     scaleX(1)    scaleY(1); }
+  16%  { transform: translateY(0)     scaleX(1.18) scaleY(0.82); }
+  50%  { transform: translateY(-88px) scaleX(0.88) scaleY(1.12); }
+  74%  { transform: translateY(0)     scaleX(1.14) scaleY(0.86); }
+  88%  { transform: translateY(-12px) scaleX(0.97) scaleY(1.03); }
+  100% { transform: translateY(0)     scaleX(1)    scaleY(1); }
+}
+#strip-bounce.jumping-up {
+  animation: jump-up 0.56s cubic-bezier(0.33, 1, 0.68, 1) forwards;
+}
+
+/* ── Dice (absolutely positioned in strip-area, above character) ──────────────
+   Sits still while the character jumps up to hit it.
+   ───────────────────────────────────────────────────────────────────────── */
+#dice-wrap {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  transform: translateX(-50%);  /* centered on left value set by JS */
+  z-index: 20;
+  /* left + bottom set by JS after token is positioned */
+}
+
+#dice {
+  width: 72px;
+  height: 72px;
+  background: linear-gradient(145deg, #ffffff 0%, #e8e8e8 100%);
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 40px;
+  box-shadow: 0 6px 0 #bbb, 0 8px 20px rgba(0,0,0,0.55);
+  transform-style: preserve-3d;
+}
+
+/* 1. Die drops in from above with a bounce */
+@keyframes dice-spawn {
+  0%   { opacity: 0; transform: translateY(-30px) scale(0.4); }
+  65%  { opacity: 1; transform: translateY(6px) scale(1.1); }
+  100% { transform: translateY(0) scale(1); }
+}
+#dice.spawning { animation: dice-spawn 0.38s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
+
+/* 2. Die loops continuously while waiting for character */
+@keyframes dice-spin-loop {
+  from { transform: rotateX(0) rotateY(0) rotateZ(0); }
+  to   { transform: rotateX(360deg) rotateY(240deg) rotateZ(120deg); }
+}
+#dice.spinning { animation: dice-spin-loop 0.32s linear infinite; }
+
+/* 3. Die bumps up when character hits it from below */
+@keyframes dice-bump {
+  0%   { transform: translateY(0) rotate(0deg) scale(1); }
+  28%  { transform: translateY(-20px) rotate(-7deg) scale(1.06); }
+  60%  { transform: translateY(7px) rotate(3deg) scale(0.97); }
+  82%  { transform: translateY(-5px) rotate(-1deg); }
+  100% { transform: translateY(0) rotate(0deg) scale(1); }
+}
+#dice.bumping { animation: dice-bump 0.52s cubic-bezier(0.34, 1.2, 0.64, 1) forwards; }
+
+#dice-label {
+  font-size: 15px;
+  font-weight: 900;
+  color: #fff;
+  text-shadow: 0 2px 8px rgba(0,0,0,0.95), 0 0 16px rgba(0,0,0,0.8);
+  white-space: nowrap;
+  text-align: center;
+}
+
+/* ── Username label (inside token, above avatar) ─────────────────────────────*/
+#strip-rolled {
+  background: rgba(10, 14, 26, 0.82);
+  color: #ffe08a;
+  font-size: 15px;
+  font-weight: 900;
+  padding: 4px 12px;
+  margin-bottom: 8px;       /* sit a bit higher, clearly above the die symbol */
+  border-radius: 999px;
+  border: 2px solid rgba(255, 224, 138, 0.5);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  animation: dice-pop 0.3s cubic-bezier(0.2, 1.4, 0.5, 1);
+}
+
+#strip-dice {
+  background: rgba(10, 14, 26, 0.82);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 900;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  animation: dice-pop 0.3s cubic-bezier(0.2, 1.4, 0.5, 1);
+}
+@keyframes dice-pop {
+  0%   { transform: scale(0.4); opacity: 0; }
+  60%  { transform: scale(1.12); }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+#strip-username {
+  font-size: 16px;
+  font-weight: 900;
+  color: #fff;
+  text-shadow:
+    0 2px 8px rgba(0,0,0,0.98),
+    0 0 24px rgba(0,0,0,0.9);
+  white-space: nowrap;
+  letter-spacing: 0.3px;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  margin-bottom: 22px; /* clear the cat ears that extend ~22px above avatar */
+}
+
+/* ── Avatar (bottom of token) ────────────────────────────────────────────────*/
+#strip-avatar-wrap {
+  position: relative;
+  width: 72px;
+  height: 72px;
+}
+
+#strip-avatar {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #333;
+  border: 3px solid rgba(255,255,255,0.9);
+  box-shadow: 0 2px 16px rgba(0,0,0,0.7);
+  position: relative;
+  z-index: 1;
+}
+
+#strip-frame {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 96px;
+  height: 108px;
+  pointer-events: none;
+  z-index: 2;
+}
+/* No skin equipped → no frame at all (just the round avatar). Hiding srcless frames
+   also avoids a broken-image icon in OBS/CEF. Setting a src reveals the frame. */
+#strip-frame:not([src]), .duel-frame:not([src]) { display: none; }
+
+/* ── Effect bar ──────────────────────────────────────────────────────────────*/
+#effect-bar {
+  height: 68px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#effect-content {
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  border-radius: 28px;
+  padding: 8px 28px;
+  font-size: 28px;
+  font-weight: 900;
+  color: #fff;
+  text-shadow: 0 2px 8px rgba(0,0,0,0.8);
+}
+
+@keyframes effect-pop {
+  from { opacity: 0; transform: scale(0.6) translateY(8px); }
+  to   { opacity: 1; transform: scale(1)   translateY(0); }
+}
+#effect-content.popping {
+  animation: effect-pop 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+/* ── Leaderboard panel ───────────────────────────────────────────────────────*/
+#leaderboard-panel {
+  position: fixed;
+  left: 0; top: 0; bottom: 0;
+  width: 500px;
+  background: rgba(6, 6, 18, 0.95);
+  border-right: 1px solid rgba(255,255,255,0.08);
+  transform: translateX(-100%);
+  transition: transform 0.5s cubic-bezier(0.34, 1.2, 0.64, 1);
+  display: flex;
+  flex-direction: column;
+  padding: 32px 20px 24px;
+  pointer-events: none;
+}
+
+#leaderboard-panel.visible { transform: translateX(0); }
+
+#lb-header {
+  font-size: 20px;
+  font-weight: 900;
+  color: rgba(255,255,255,0.8);
+  text-align: center;
+  margin-bottom: 24px;
+  letter-spacing: 1px;
+}
+
+.lb-section { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
+
+.lb-title {
+  font-size: 13px;
+  font-weight: 900;
+  color: rgba(255,255,255,0.45);
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  margin-bottom: 10px;
+}
+
+.lb-divider { height: 1px; background: rgba(255,255,255,0.08); margin: 16px 0; }
+
+.lb-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 10px;
+}
+.lb-entry:nth-child(1) { background: rgba(255,215,0,0.10); }
+.lb-entry:nth-child(2) { background: rgba(192,192,192,0.06); }
+.lb-entry:nth-child(3) { background: rgba(205,127,50,0.06); }
+
+.lb-rank { font-size: 16px; width: 26px; text-align: center; flex-shrink: 0; color: rgba(255,255,255,0.35); font-weight: 900; }
+.lb-entry:nth-child(1) .lb-rank { color: #FFD700; }
+.lb-entry:nth-child(2) .lb-rank { color: #C0C0C0; }
+.lb-entry:nth-child(3) .lb-rank { color: #CD7F32; }
+
+.lb-avatar { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; background: #333; flex-shrink: 0; border: 2px solid rgba(255,255,255,0.15); }
+.lb-info { flex: 1; min-width: 0; }
+.lb-name { font-size: 15px; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lb-score { font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.45); }
+
+#lb-hint {
+  font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.2);
+  text-align: center; padding-top: 16px;
+  border-top: 1px solid rgba(255,255,255,0.06); margin-top: 8px;
+}
+
+/* ── Toasts ──────────────────────────────────────────────────────────────────*/
+#toast-container {
+  position: fixed;
+  bottom: 80px; left: 60px;
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
+  pointer-events: none;
+}
+
+.toast {
+  background: rgba(6,6,18,0.92);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 20px;
+  padding: 8px 20px;
+  font-size: 15px; font-weight: 800; color: #fff;
+  white-space: nowrap;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+}
+
+@keyframes toast-in  { from { opacity:0; transform:translateX(-16px); } to { opacity:1; transform:translateX(0); } }
+@keyframes toast-out { from { opacity:1; transform:translateX(0); } to { opacity:0; transform:translateX(-16px); } }
+.toast { animation: toast-in 0.3s cubic-bezier(0.34,1.56,0.64,1) forwards; }
+
+/* ── Coin particles ──────────────────────────────────────────────────────────*/
+.coin-particle {
+  position: absolute;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  border-radius: 50%;
+  z-index: 40;                 /* above dice (20) and character token */
+  pointer-events: none;
+  will-change: transform, opacity;
+  transform: translate(-50%, -50%);  /* keep centred on left/top anchor during stagger delay */
+  background:
+    radial-gradient(circle at 35% 30%, #fff7c2 0%, #ffe066 22%, #ffd029 48%, #f5a916 78%, #b9760a 100%);
+  border: 2px solid #c98a12;
+  box-shadow:
+    inset 0 0 0 3px rgba(255,255,255,0.35),
+    inset 0 -3px 6px rgba(150,90,0,0.45),
+    0 2px 6px rgba(0,0,0,0.45);
+}
+/* Engraved coin centre mark */
+.coin-particle::before {
+  content: "$";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: Nunito, system-ui, sans-serif;
+  font-weight: 900;
+  font-size: 16px;
+  color: #b9760a;
+  text-shadow: 0 1px 0 rgba(255,255,255,0.5);
+}
+/* Lost coins read slightly darker / more "spent" */
+.coin-loss {
+  filter: saturate(0.85) brightness(0.95);
+}
+
+/* ── Die particle (Die +1 tile) ──────────────────────────────────────────────*/
+.die-particle {
+  position: absolute;
+  width: 42px;
+  height: 42px;
+  z-index: 40;                 /* above the character token */
+  pointer-events: none;
+  will-change: transform;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 38px;
+  line-height: 1;
+  color: #2a2a3a;
+  background: linear-gradient(145deg, #ffffff 0%, #e8e8ef 100%);
+  border-radius: 10px;
+  box-shadow: 0 3px 8px rgba(0,0,0,0.4), inset 0 0 0 1px rgba(0,0,0,0.08);
+}
+.die-plus {
+  position: absolute;
+  z-index: 41;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  font-family: Nunito, system-ui, sans-serif;
+  font-weight: 900;
+  font-size: 30px;
+  color: #7FA3E6;
+  text-shadow: 0 2px 4px rgba(0,0,0,0.45);
+}
+
+/* ── Jail cage (skip turn) ───────────────────────────────────────────────────*/
+#jail-cage {
+  position: absolute;
+  z-index: 45;                 /* over the character + dice, under nothing else */
+  transform: translate(-50%, 0);
+  pointer-events: none;
+  will-change: transform;
+}
+.jail-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  margin-left: -4.5px;         /* centre on the % left anchor */
+  border-radius: 4px;
+  background: linear-gradient(90deg,
+    #4b5563 0%, #9ca3af 28%, #f1f5f9 50%, #9ca3af 72%, #4b5563 100%);
+  box-shadow: 0 0 4px rgba(0,0,0,0.5), inset 0 0 2px rgba(255,255,255,0.4);
+}
+.jail-rail {
+  position: absolute;
+  left: -6px;
+  right: -6px;
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(180deg,
+    #f1f5f9 0%, #9ca3af 45%, #4b5563 100%);
+  box-shadow: 0 2px 6px rgba(0,0,0,0.55), inset 0 1px 2px rgba(255,255,255,0.5);
+  z-index: 1;
+}
+.jail-rail-top    { top: 0; }
+.jail-rail-bottom { bottom: 0; }
+.jail-label {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(-9deg);
+  z-index: 2;
+  font-family: Nunito, system-ui, sans-serif;
+  font-weight: 900;
+  font-size: 26px;
+  letter-spacing: 1px;
+  color: #fff;
+  padding: 4px 14px;
+  border: 3px solid #FF6B6B;
+  border-radius: 8px;
+  background: rgba(150, 20, 20, 0.55);
+  text-shadow: 0 2px 4px rgba(0,0,0,0.7);
+  box-shadow: 0 4px 14px rgba(0,0,0,0.5);
+  white-space: nowrap;
+}
+
+/* ── Utility ─────────────────────────────────────────────────────────────────*/
+.hidden { display: none !important; }
+
+/* ════════════════════════════════════════════════════════════════════════════
+   CARDS — booster reveal + card frame + inventory/collection
+   ════════════════════════════════════════════════════════════════════════════ */
+
+@keyframes fade-in  { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+/* ── Booster overlay (docks in the left column, like the leaderboard) ──────── */
+#booster-overlay {
+  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 100;
+  display: flex; align-items: center; justify-content: center;
+}
+#booster-backdrop {
+  position: absolute; inset: 0;
+  background: transparent;
+}
+#booster-overlay.closing #booster-backdrop,
+#booster-overlay.closing #booster-stage { animation: fade-out 0.45s ease forwards; }
+
+#booster-stage {
+  position: relative;
+  display: grid; place-items: center;
+  width: 460px; height: 640px;
+  --rarity-color: #9fb3c8;
+}
+#booster-stage.screen-shake { animation: stage-shake 0.5s ease; }
+@keyframes stage-shake {
+  0%,100% { transform: translate(0,0); }
+  20% { transform: translate(-9px,5px); }  40% { transform: translate(8px,-6px); }
+  60% { transform: translate(-6px,7px); }  80% { transform: translate(7px,-4px); }
+}
+
+/* ── The pack ─────────────────────────────────────────────────────────────── */
+#booster-pack {
+  grid-area: 1 / 1;
+  position: relative; width: 240px; height: 340px;
+  opacity: 0;
+  --rarity-color: #9fb3c8;
+}
+#booster-pack.enter   { animation: pack-enter 0.48s cubic-bezier(.2,1.3,.5,1) forwards; }
+#booster-pack.shaking { animation: pack-shake 0.28s ease-in-out infinite; opacity: 1; }
+#booster-pack.ripping { opacity: 1; }
+
+@keyframes pack-enter {
+  0%   { opacity: 0; transform: scale(.4) translateY(-50px); }
+  60%  { opacity: 1; }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes pack-shake {
+  0%,100% { transform: scale(1)    translate(0,0)   rotate(0deg);    box-shadow: 0 0 30px 4px var(--rarity-color); }
+  25%     { transform: scale(1.02) translate(-4px,2px) rotate(-2deg); box-shadow: 0 0 55px 10px var(--rarity-color); }
+  50%     { transform: scale(1.03) translate(3px,-2px) rotate(2deg);  box-shadow: 0 0 85px 18px var(--rarity-color); }
+  75%     { transform: scale(1.02) translate(-3px,3px) rotate(-1deg); box-shadow: 0 0 55px 10px var(--rarity-color); }
+}
+
+.pack-half {
+  position: absolute; left: 0; width: 100%; height: 50%; overflow: hidden;
+  background: linear-gradient(135deg,#2b5687,#4f93cf 38%,#bfe4ff 50%,#4f93cf 62%,#234a78);
+  background-size: 100% 340px;
+}
+.pack-top    { top: 0;    border-radius: 16px 16px 0 0; background-position: top;    box-shadow: inset 0 0 30px rgba(255,255,255,.12); }
+.pack-bottom { bottom: 0; border-radius: 0 0 16px 16px; background-position: bottom; }
+.pack-seam {
+  position: absolute; top: 50%; left: -4px; right: -4px; height: 9px; transform: translateY(-50%);
+  background: repeating-linear-gradient(90deg, transparent 0 7px, rgba(255,255,255,.55) 7px 14px);
+}
+.pack-sheen {
+  position: absolute; inset: 0; border-radius: 16px; mix-blend-mode: screen; pointer-events: none;
+  background: linear-gradient(115deg, transparent 32%, rgba(255,255,255,.5) 48%, transparent 62%);
+  background-size: 250% 100%; animation: sheen 2.2s linear infinite;
+}
+@keyframes sheen { from { background-position: 200% 0; } to { background-position: -70% 0; } }
+.pack-label {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 6px;
+  font-size: 70px; color: #fff; text-shadow: 0 2px 10px rgba(0,0,0,.45);
+}
+.pack-label span { font-size: 22px; font-weight: 900; letter-spacing: 4px; }
+.pack-burst {
+  position: absolute; inset: -50px; border-radius: 50%; opacity: 0; pointer-events: none;
+  background: radial-gradient(circle, #fff 0%, rgba(255,255,255,0) 70%);
+}
+#booster-pack.burst .pack-burst { animation: burst 0.45s ease-out forwards; }
+@keyframes burst { 0% { opacity: 0; transform: scale(.4); } 30% { opacity: 1; } 100% { opacity: 0; transform: scale(1.7); } }
+
+#booster-pack.ripping .pack-top    { animation: rip-top 0.45s ease-in forwards; }
+#booster-pack.ripping .pack-bottom { animation: rip-bottom 0.45s ease-in forwards; }
+#booster-pack.ripping .pack-sheen,
+#booster-pack.ripping .pack-label,
+#booster-pack.ripping .pack-seam   { animation: fade-out 0.2s forwards; }
+@keyframes rip-top    { to { transform: translateY(-360px) rotate(-22deg); opacity: 0; } }
+@keyframes rip-bottom { to { transform: translateY(360px)  rotate(16deg);  opacity: 0; } }
+
+/* ── Revealed card ────────────────────────────────────────────────────────── */
+#reveal-wrap { grid-area: 1 / 1; opacity: 0; }
+#reveal-wrap.show { animation: reveal-in 0.6s cubic-bezier(.2,1.4,.5,1) forwards; }
+@keyframes reveal-in {
+  0%   { opacity: 0; transform: scale(.2) translateY(40px); }
+  60%  { opacity: 1; }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+#reveal-wrap .card-frame { width: 280px; height: 392px; }
+#reveal-wrap .card-name  { font-size: 24px; }
+#reveal-wrap .card-stars { font-size: 22px; }
+
+.card-frame.reveal-card {
+  box-shadow: 0 0 40px 6px var(--rarity-color), 0 18px 50px rgba(0,0,0,.6);
+  animation: card-float 2.6s ease-in-out infinite;
+}
+.card-frame.reveal-card.rarity-4 { box-shadow: 0 0 75px 14px var(--rarity-color), 0 18px 50px rgba(0,0,0,.6); }
+.card-frame.reveal-card.rarity-5 { box-shadow: 0 0 115px 24px var(--rarity-color), 0 18px 50px rgba(0,0,0,.6); }
+@keyframes card-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+
+/* ── Multi-card pull: bundle slides out, flips through, then fans out ──────────── */
+#reveal-wrap.multi { position: relative; width: 460px; height: 580px; }
+#reveal-wrap.multi .card-frame {
+  position: absolute; left: 50%; bottom: 130px;
+  width: 192px; height: 269px;
+  transform-origin: bottom center;
+  transition: transform 0.5s cubic-bezier(.3,1.25,.5,1), opacity 0.35s ease;
+}
+#reveal-wrap.multi .card-frame.reveal-card { animation: none; } /* the fan transform drives it */
+#reveal-wrap.multi .card-name  { font-size: 19px; }
+#reveal-wrap.multi .card-stars { font-size: 17px; }
+
+/* ── Sparkles ─────────────────────────────────────────────────────────────── */
+#booster-sparkles { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.sparkle {
+  position: absolute; width: var(--sz); height: var(--sz); border-radius: 50%;
+  opacity: 0; transform: translate(-50%,-50%);
+  box-shadow: 0 0 10px 2px rgba(255,255,255,.85);
+  animation: sparkle-pop 1.1s ease-out forwards;
+}
+@keyframes sparkle-pop {
+  0%   { opacity: 0; transform: translate(-50%,-50%) scale(0); }
+  20%  { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(.4); }
+}
+
+/* ── Card frame (shared) ──────────────────────────────────────────────────── */
+.card-frame {
+  --rarity-color: #9fb3c8;
+  position: relative; width: 200px; height: 280px;
+  border-radius: 16px; overflow: hidden; background: #0f1626;
+  border: 3px solid var(--rarity-color);
+  box-shadow: 0 6px 18px rgba(0,0,0,.4);
+}
+.card-frame .card-art { position: absolute; inset: 0; }
+.card-frame .card-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.card-frame .card-footer {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 12px 12px;
+  display: flex; flex-direction: column; gap: 4px;
+  background: linear-gradient(to top, rgba(8,12,22,.93), rgba(8,12,22,0));
+}
+.card-name  { color: #fff; font-weight: 900; font-size: 18px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+.card-effect {
+  color: var(--rarity-color); font-weight: 800; font-size: 14px; line-height: 1.1;
+  text-shadow: 0 1px 3px rgba(0,0,0,.85);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.card-stars { color: #ffd24a; font-size: 16px; letter-spacing: 2px; text-shadow: 0 1px 2px rgba(0,0,0,.5); }
+/* Size the effect line per context (big reveal / fan / mini activation). */
+#reveal-wrap .card-effect       { font-size: 18px; }
+#reveal-wrap.multi .card-effect { font-size: 15px; }
+.card-frame.mini .card-effect   { display: none; } /* the activation popup already shows it */
+.card-count {
+  position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,.7); color: #fff;
+  font-weight: 900; font-size: 15px; padding: 3px 9px; border-radius: 999px;
+}
+.card-new {
+  position: absolute; top: 8px; left: 8px; background: #ff5d73; color: #fff;
+  font-weight: 900; font-size: 13px; padding: 3px 8px; border-radius: 8px; letter-spacing: 1px;
+  box-shadow: 0 2px 8px rgba(255,93,115,.5);
+}
+.card-frame.locked { border-color: rgba(255,255,255,.12); }
+.card-frame.locked .card-art img { filter: brightness(0) saturate(0); opacity: .28; }
+.card-frame.locked .card-stars { color: rgba(255,255,255,.25); }
+
+/* ════════════════════════════════════════════════════════════════════════════
+   DUEL — attacker vs a random Top-10 rival
+   ════════════════════════════════════════════════════════════════════════════ */
+#duel-overlay {
+  position: fixed; left: 0; right: 0; bottom: 0; height: 660px; z-index: 110;
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+  padding-bottom: 150px; pointer-events: none; /* lift the winner content well above the banner */
+  transform: translateY(40px); opacity: 0;
+}
+#duel-overlay.active  { animation: duel-in 0.45s cubic-bezier(.2,1.2,.4,1) forwards; }
+#duel-overlay.closing { animation: duel-out 0.45s ease forwards; }
+@keyframes duel-in  { to { transform: translateY(0); opacity: 1; } }
+@keyframes duel-out { to { transform: translateY(40px); opacity: 0; } }
+
+#duel-stage { display: flex; align-items: flex-end; gap: 60px; }
+.duel-side {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; gap: 28px;
+  will-change: transform, opacity;
+}
+/* Crown + WINNER/DEFENDED label, floated above the winning side */
+.duel-topper {
+  position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 18px;
+}
+.duel-crown { font-size: 46px; opacity: 0; filter: drop-shadow(0 3px 8px rgba(0,0,0,0.5)); }
+.duel-label {
+  font-size: 22px; font-weight: 900; color: #ffd24a; white-space: nowrap; opacity: 0;
+  text-shadow: 0 2px 8px rgba(0,0,0,0.85);
+}
+.duel-side.crowned .duel-crown { animation: crown-drop 0.55s cubic-bezier(.2,1.5,.4,1) forwards; }
+.duel-side.crowned .duel-label { animation: dice-pop 0.4s 0.18s cubic-bezier(.2,1.4,.5,1) both; }
+@keyframes crown-drop {
+  0%   { opacity: 0; transform: translateY(-34px) scale(0.4) rotate(-25deg); }
+  60%  { opacity: 1; }
+  100% { opacity: 1; transform: translateY(0) scale(1) rotate(0); }
+}
+
+.duel-die {
+  width: 70px; height: 70px; border-radius: 14px;
+  background: linear-gradient(145deg, #fff, #e6e6e6);
+  display: flex; align-items: center; justify-content: center; font-size: 42px;
+  box-shadow: 0 6px 0 #bbb, 0 8px 20px rgba(0,0,0,0.5);
+  transform-style: preserve-3d;
+  margin-bottom: 18px; /* extra clearance so the avatar's cat-ear frame doesn't cover the die */
+}
+/* Spin exactly like the normal move die (3D tumble) */
+.duel-die.rolling { animation: dice-spin-loop 0.32s linear infinite; }
+.duel-side.winner .duel-die { box-shadow: 0 0 26px 6px #ffd24a, 0 6px 0 #bbb; }
+
+.duel-avatar-wrap { position: relative; width: 96px; height: 96px; }
+.duel-avatar {
+  width: 96px; height: 96px; border-radius: 50%; object-fit: cover; display: block;
+  background: #333; border: 3px solid rgba(255,255,255,0.9);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.55); position: relative; z-index: 1;
+}
+.duel-side.winner .duel-avatar { border-color: #ffd24a; box-shadow: 0 0 30px 8px rgba(255,210,74,0.6); }
+.duel-frame {
+  position: absolute; top: -30px; left: 50%; transform: translateX(-50%);
+  width: 128px; height: 144px; pointer-events: none; z-index: 2;
+}
+.duel-name {
+  color: #fff; font-weight: 900; font-size: 18px; max-width: 180px;
+  text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 2px 8px rgba(0,0,0,0.95);
+}
+
+#duel-vs {
+  font-size: 56px; align-self: center; margin-bottom: 40px;
+  filter: drop-shadow(0 3px 10px rgba(0,0,0,0.6));
+  animation: duel-vs-pulse 0.9s ease-in-out infinite;
+}
+@keyframes duel-vs-pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.15); } }
+
+#duel-result {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+  padding: 10px 24px; border-radius: 14px;
+  font-size: 24px; font-weight: 900; color: #fff; white-space: nowrap;
+  background: rgba(10,14,26,0.9); box-shadow: 0 6px 22px rgba(0,0,0,0.5);
+  /* pop must keep translateX(-50%) every frame, else it appears left-edge then snaps centre */
+  animation: result-pop 0.35s cubic-bezier(.2,1.4,.5,1);
+}
+@keyframes result-pop {
+  0%   { opacity: 0; transform: translateX(-50%) scale(0.4); }
+  60%  { opacity: 1; transform: translateX(-50%) scale(1.08); }
+  100% { opacity: 1; transform: translateX(-50%) scale(1); }
+}
+#duel-result.win  { border: 2px solid #ffd24a; box-shadow: 0 0 26px 4px rgba(255,210,74,0.5); }
+#duel-result.safe { border: 2px solid #7fc0ff; }
+
+/* ── Inventory / collection panel (left column, matches the leaderboard) ───── */
+#cards-panel {
+  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 90;
+  background: rgba(6, 6, 18, 0.95);
+  border-right: 1px solid rgba(255,255,255,0.08);
+  transform: translateX(-100%);
+  transition: transform 0.5s cubic-bezier(0.34, 1.2, 0.64, 1);
+  display: flex; flex-direction: column;
+  padding: 32px 20px 24px; pointer-events: none;
+}
+#cards-panel.visible { transform: translateX(0); }
+#cards-header {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  margin-bottom: 22px; color: rgba(255,255,255,0.85);
+}
+.cards-title { font-size: 20px; font-weight: 900; letter-spacing: 1px; }
+.cards-sub   { font-size: 13px; font-weight: 800; letter-spacing: 1px; color: rgba(255,255,255,0.45); text-transform: uppercase; }
+#cards-grid {
+  flex: 1; min-height: 0; overflow-y: auto;
+  display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px;
+  justify-items: center; align-content: start;
+}
+#cards-grid .card-frame { width: 200px; height: 280px; }
+/* Collection = compact: smaller cards, 3 across, so more fit (autoscroll reveals the rest). */
+#cards-grid.compact { grid-template-columns: repeat(3, 1fr); gap: 12px; }
+#cards-grid.compact .card-frame { width: 142px; height: 199px; border-width: 3px; }
+#cards-grid.compact .card-name   { font-size: 12px; }
+#cards-grid.compact .card-effect { font-size: 11px; }
+#cards-grid.compact .card-stars  { font-size: 12px; letter-spacing: 1px; }
+.cards-empty { grid-column: 1 / -1; text-align: center; color: rgba(255,255,255,0.4); font-size: 16px; padding: 40px 10px; font-weight: 700; }
+
+/* ── Card activation (small above char → flies left → big, with effect text) ─ */
+#card-activation {
+  position: fixed; left: 0; top: 0; z-index: 115; pointer-events: none; --rarity-color: #9fb3c8;
+}
+.ca-mover  { position: absolute; left: 0; top: 0; will-change: transform, opacity; }
+.ca-center {
+  position: relative; transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+}
+.activation-label {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  background: rgba(10,14,26,.9); color: #fff; text-align: center; white-space: nowrap;
+  padding: 8px 16px; border-radius: 14px;
+  border: 2px solid var(--rarity-color); box-shadow: 0 0 22px 2px var(--rarity-color);
+}
+.ca-main { font-weight: 900; font-size: 16px; }
+.ca-sub  { font-weight: 800; font-size: 13px; color: var(--rarity-color); }
+.activation-sparkles { position: absolute; left: 50%; top: 55%; width: 0; height: 0; }
+.card-frame.mini { width: 120px; height: 168px; border-width: 3px; }
+.card-frame.mini .card-name  { font-size: 13px; }
+.card-frame.mini .card-stars { font-size: 13px; }
+.card-frame.activation-card { box-shadow: 0 0 30px 4px var(--rarity-color), 0 8px 20px rgba(0,0,0,.4); }
+
+/* ── Event-card clash (🗝️ override → 🏡 protect shatters) ─────────────────────── */
+.evt-clash-layer { position: fixed; inset: 0; z-index: 116; pointer-events: none; }
+.evt-slot  { position: fixed; }
+.evt-mover { position: relative; width: 120px; height: 168px; transform-origin: center; will-change: transform, opacity; }
+.evt-mover .card-frame { position: absolute; left: 0; top: 0; margin: 0; }
+.evt-label {
+  position: absolute; bottom: 100%; left: 50%; transform: translate(-50%, -10px);
+  white-space: nowrap; background: rgba(10,14,26,.9); color: #fff;
+  padding: 6px 14px; border-radius: 12px; font-weight: 900; font-size: 15px;
+  border: 2px solid var(--rarity-color); box-shadow: 0 0 18px 1px var(--rarity-color);
+}
+/* Two diagonal halves of the same card (a Z-ish crack down the middle). */
+.evt-half          { will-change: transform, opacity; }
+.evt-half-top      { clip-path: polygon(0 0, 100% 0, 100% 42%, 0 58%); }
+.evt-half-bot      { clip-path: polygon(0 58%, 100% 42%, 100% 100%, 0 100%); }
+.evt-flash {
+  position: fixed; width: 120px; height: 120px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, var(--c) 0%, rgba(255,255,255,.6) 30%, transparent 70%);
+}
+.evt-shard {
+  position: fixed; width: 10px; height: 14px; border-radius: 2px; pointer-events: none;
+  background: var(--c); box-shadow: 0 0 8px 1px var(--c);
+}
+
+/* ── !dice popup (left side: avatar + dice symbols + breakdown) ───────────────── */
+#dice-popup {
+  position: fixed; left: 28px; top: 50%; z-index: 108;
+  display: flex; align-items: center; gap: 16px;
+  padding: 16px 22px 16px 16px; border-radius: 20px;
+  background: rgba(12,16,28,0.92); border: 2px solid rgba(120,170,255,0.55);
+  box-shadow: 0 8px 28px rgba(0,0,0,0.55), 0 0 22px 2px rgba(120,170,255,0.25);
+  transform: translate(-130%, -50%); opacity: 0; pointer-events: none;
+  transition: transform 0.42s cubic-bezier(.2,1.1,.4,1), opacity 0.42s ease;
+}
+#dice-popup.visible { transform: translate(0, -50%); opacity: 1; }
+#dice-pop-avatar {
+  width: 76px; height: 76px; border-radius: 50%; object-fit: cover; background: #333;
+  border: 3px solid rgba(255,255,255,0.92); box-shadow: 0 2px 14px rgba(0,0,0,0.6); flex-shrink: 0;
+}
+#dice-pop-body { display: flex; flex-direction: column; gap: 6px; }
+#dice-pop-name { color: #fff; font-weight: 900; font-size: 19px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+#dice-pop-dice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 320px; }
+#dice-pop-dice .die-pip { font-size: 26px; line-height: 1; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+#dice-pop-dice .die-more { color: #cfe0ff; font-weight: 900; font-size: 17px; margin-left: 2px; }
+#dice-pop-dice .die-none { color: rgba(255,255,255,0.5); font-weight: 800; font-size: 16px; }
+#dice-pop-count { color: #ffd24a; font-weight: 900; font-size: 18px; margin-left: 6px; }
+#dice-pop-sub  { color: rgba(255,255,255,0.7); font-weight: 700; font-size: 13px; }
+
+/* ════════════════════════════════════════════════════════════════════════════
+   HOUSE RENT — build / collect / rent / steal
+   ════════════════════════════════════════════════════════════════════════════ */
+
+/* ── The house component (self-contained, scalable via transform: scale) ────── */
+.house {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center;
+  width: 226px;
+  transform-origin: bottom center;
+  filter: drop-shadow(0 12px 14px rgba(0,0,0,0.35));
+}
+/* Roof — a wide triangle that overhangs the body */
+.house-roof {
+  width: 0; height: 0;
+  border-left: 113px solid transparent;
+  border-right: 113px solid transparent;
+  border-bottom: 80px solid #C0504A;
+  position: relative; z-index: 3; margin-bottom: -2px;
+}
+.house-roof::after { /* roof ridge highlight */
+  content: ''; position: absolute; left: -113px; top: 78px; width: 226px; height: 6px;
+  background: #9c3f3a; border-radius: 3px;
+}
+.house-chimney {
+  position: absolute; top: 8px; right: 38px; width: 26px; height: 52px; z-index: 2;
+  background: linear-gradient(#b5654a, #8c4a34);
+  border: 2px solid #6e3a28; border-radius: 4px 4px 0 0;
+  box-shadow: inset 0 6px 0 rgba(255,255,255,0.12);
+}
+.house-body {
+  position: relative; z-index: 2;
+  width: 182px; height: 132px;
+  background: linear-gradient(#F6E8CC, #E8D2A6);
+  border: 3px solid #B98E5A; border-bottom: none;
+  box-shadow: inset 0 -12px 0 rgba(0,0,0,0.06);
+}
+.house-window {
+  position: absolute; top: 26px; width: 42px; height: 46px;
+  background: linear-gradient(150deg, #cfeaff, #8fc7f0);
+  border: 3px solid #B98E5A; border-radius: 5px;
+  box-shadow: inset 0 0 0 0 #fff;
+}
+.house-window:first-of-type { left: 18px; }
+.house-window:last-of-type  { right: 18px; }
+.house-window::before, .house-window::after { content: ''; position: absolute; background: #B98E5A; }
+.house-window::before { left: 50%; top: 0; width: 3px; height: 100%; transform: translateX(-50%); }
+.house-window::after  { top: 50%; left: 0; height: 3px; width: 100%; transform: translateY(-50%); }
+.house-door {
+  position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
+  width: 46px; height: 66px;
+  background: linear-gradient(#9c5b2e, #7a431d);
+  border: 3px solid #5e3214; border-bottom: none; border-radius: 24px 24px 0 0;
+}
+.house-door::after { /* knob */
+  content: ''; position: absolute; right: 9px; top: 50%; width: 7px; height: 7px;
+  border-radius: 50%; background: #f4d06a; box-shadow: 0 0 4px #f4d06a;
+}
+/* Owner "deed" — just the avatar + name on the property tile (no banner background),
+   so it reads as "this lot belongs to ___". */
+.tile-owner {
+  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 8px; z-index: 6;
+  max-width: 180px; pointer-events: none;
+}
+.tile-owner-avatar {
+  width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex-shrink: 0;
+  border: 2px solid #fff; background: #333;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+}
+.tile-owner-name {
+  font-weight: 900; color: #fff; font-size: 16px; letter-spacing: .3px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 2px 5px rgba(0,0,0,0.95), 0 0 3px rgba(0,0,0,0.85);
+}
+
+/* ── House event FX (dust + coins, spawned into a fixed host pinned over the tile) ── */
+.house-dust {
+  position: absolute; width: var(--sz); height: var(--sz); border-radius: 50%;
+  background: rgba(200,180,150,0.85);
+  animation: house-dust 0.85s ease-out forwards;
+}
+@keyframes house-dust {
+  0%   { opacity: 0.9; transform: translate(0,0) scale(1); }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.3); }
+}
+.house-coin {
+  position: absolute; font-size: 26px;
+  animation: house-coin-fly 1.2s ease-out forwards;
+  filter: drop-shadow(0 3px 5px rgba(0,0,0,0.5));
+}
+@keyframes house-coin-fly {
+  0%   { opacity: 0; transform: translate(0,0) scale(0.4) rotate(0); }
+  25%  { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1.1) rotate(220deg); }
+}
+/* Rent collected: coins fall DOWN onto the character (a gain), not up/off (a loss). */
+.house-coin-rain {
+  position: absolute; font-size: 26px;
+  animation: house-coin-rain 0.95s ease-in forwards;
+  filter: drop-shadow(0 3px 5px rgba(0,0,0,0.5));
+}
+@keyframes house-coin-rain {
+  0%   { opacity: 0; transform: translate(var(--dx), var(--from)) scale(0.7) rotate(0); }
+  20%  { opacity: 1; }
+  85%  { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--to)) scale(1) rotate(var(--rot)); }
+}
+
+/* ── House drawn BEHIND a strip tile (stands up from behind the board) ───────── */
+/* The tile (position:relative, later in DOM) paints over the house's base, so only
+   the roof + upper body rise above the board behind the character. Persists across rolls. */
+.strip-tile.has-house { overflow: visible; }
+.strip-house-wrap {
+  position: absolute; left: 50%; bottom: 80px;    /* sits just behind the tile, body rises behind the character */
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.house.mini { transform: scale(0.66); transform-origin: bottom center; }
+/* Unowned "for sale" sign — sits IN FRONT of the tile (like the deed badge), so the
+   tile and its highlight never cover it. */
+.tile-plot {
+  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+  z-index: 6; pointer-events: none; text-align: center;
+}
+.tile-plot .plot-sign {
+  font-size: 34px; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.55));
+}
+
+/* ── Jackpot (💰) — money-bag burst + coin rain over the roll strip ──────────── */
+/* Big money bag shown ON the jackpot tile (the label span). */
+.strip-tile .jackpot-label {
+  font-size: 46px; line-height: 1;
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.45));
+}
+/* Big card icon on the booster tile. */
+.strip-tile .booster-label {
+  font-size: 44px; line-height: 1;
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.45));
+}
+.jackpot-bag {
+  position: absolute; z-index: 46; font-size: 84px; transform: translate(-50%, 0);
+  filter: drop-shadow(0 6px 12px rgba(0,0,0,0.55));
+  pointer-events: none;
+}
+.jackpot-rain {
+  position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+  z-index: 42; pointer-events: none; overflow: visible;
+}
+.jackpot-coin {
+  position: absolute; top: -50px;
+  animation-name: jackpot-fall; animation-timing-function: cubic-bezier(.4,.1,.7,1);
+  animation-fill-mode: forwards;
+  filter: drop-shadow(0 3px 4px rgba(0,0,0,0.45));
+}
+@keyframes jackpot-fall {
+  0%   { transform: translateY(0) rotate(0); opacity: 0; }
+  10%  { opacity: 1; }
+  60%  { opacity: 1; }                                              /* fall down opaque... */
+  85%  { opacity: 0; }                                             /* ...then fade out as they pass the character + tiles */
+  100% { transform: translateY(var(--fall)) rotate(var(--rot)); opacity: 0; }
+}

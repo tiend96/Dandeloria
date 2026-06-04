@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1920" />
+  <title>Board Game Overlay</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <div id="roll-panel">
+    <div id="panel-content">
+
+      <div id="strip-area">
+
+        <!-- Die: lives in strip-area so it stays STILL while character jumps -->
+        <div id="dice-wrap" class="hidden">
+          <div id="strip-rolled" class="hidden"></div>
+          <div id="dice"><span id="dice-face">🎲</span></div>
+          <div id="dice-label" class="hidden"></div>
+        </div>
+
+        <!-- Tile strip at the bottom -->
+        <div id="tile-strip"></div>
+
+        <!--
+          strip-token  → outer: left + bottom positioning (set by JS)
+          strip-bounce → inner: hop / jump animations
+          Order top→bottom: username → avatar
+        -->
+        <div id="strip-token">
+          <div id="strip-bounce">
+            <div id="strip-dice" class="hidden"></div>
+            <div id="strip-username"></div>
+            <div id="strip-avatar-wrap">
+              <img id="strip-avatar" src="" alt="" />
+              <!-- Player frame/skin. No src = NO frame (just the round avatar) — the
+                   default for new users. Equip one with setStripFrame('frame-xyz.svg'). -->
+              <img id="strip-frame" alt="" />
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <div id="effect-bar">
+        <div id="effect-content" class="hidden">
+          <span id="effect-text"></span>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <div id="leaderboard-panel">
+    <div id="lb-header">📊 Leaderboard</div>
+    <div class="lb-section">
+      <div class="lb-title">⭐ This Week</div>
+      <div id="lb-weekly"></div>
+    </div>
+    <div class="lb-divider"></div>
+    <div class="lb-section">
+      <div class="lb-title">💰 All-Time Money</div>
+      <div id="lb-money"></div>
+    </div>
+    <div class="lb-divider"></div>
+    <div class="lb-section">
+      <div class="lb-title">🎲 All-Time Dice</div>
+      <div id="lb-dice"></div>
+    </div>
+    <div id="lb-hint">!leaderboard in chat to show</div>
+  </div>
+
+  <div id="toast-container"></div>
+
+  <!-- Booster opening overlay (pack rip → card reveal) -->
+  <div id="booster-overlay" class="hidden">
+    <div id="booster-backdrop"></div>
+    <div id="booster-stage">
+      <div id="booster-pack">
+        <div class="pack-half pack-top"></div>
+        <div class="pack-half pack-bottom"></div>
+        <div class="pack-seam"></div>
+        <div class="pack-sheen"></div>
+        <div class="pack-label">🎴<span>BOOSTER</span></div>
+        <div class="pack-burst"></div>
+      </div>
+      <div id="reveal-wrap"></div>
+      <div id="booster-sparkles"></div>
+    </div>
+  </div>
+
+  <!-- Card activation: pops above the character, flies to the left, grows big -->
+  <div id="card-activation" class="hidden">
+    <div class="ca-mover">
+      <div class="ca-center"></div>
+    </div>
+  </div>
+
+  <!-- Duel: attacker vs a random Top-10 rival, both roll a die -->
+  <div id="duel-overlay" class="hidden">
+    <div id="duel-stage">
+      <div class="duel-side" id="duel-attacker">
+        <div class="duel-topper"><div class="duel-crown">👑</div><div class="duel-label"></div></div>
+        <div class="duel-die"><span>🎲</span></div>
+        <div class="duel-avatar-wrap"><img class="duel-avatar" /><img class="duel-frame" alt="" /></div>
+        <div class="duel-name"></div>
+      </div>
+      <div id="duel-vs">⚔️</div>
+      <div class="duel-side" id="duel-defender">
+        <div class="duel-topper"><div class="duel-crown">👑</div><div class="duel-label"></div></div>
+        <div class="duel-die"><span>🎲</span></div>
+        <div class="duel-avatar-wrap"><img class="duel-avatar" /><img class="duel-frame" alt="" /></div>
+        <div class="duel-name"></div>
+      </div>
+    </div>
+    <div id="duel-result" class="hidden"></div>
+  </div>
+
+  <!-- Inventory / collection book popup -->
+  <div id="cards-panel" class="hidden">
+    <div id="cards-header"></div>
+    <div id="cards-grid"></div>
+  </div>
+
+  <!-- !dice popup: slides in on the LEFT — avatar + a row of dice symbols + breakdown. -->
+  <div id="dice-popup" class="hidden">
+    <img id="dice-pop-avatar" src="" alt="" />
+    <div id="dice-pop-body">
+      <div id="dice-pop-name"></div>
+      <div id="dice-pop-dice"></div>
+      <div id="dice-pop-sub"></div>
+    </div>
+  </div>
+
+  <script src="js/sounds.js"></script>
+  <script src="js/animation.js"></script>
+  <script src="js/board.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/particles.js"></script>
+  <script src="js/cards.js"></script>
+  <script src="js/duel.js"></script>
+  <script src="js/house.js"></script>
+  <script src="js/jackpot.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

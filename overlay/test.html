@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Game Test Panel</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, sans-serif;
+      background: #0f0f1a;
+      color: #eee;
+      padding: 32px;
+      min-height: 100vh;
+    }
+    h1 { font-size: 22px; margin-bottom: 24px; color: #aaa; }
+    h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 1.5px; color: #666; margin-bottom: 12px; }
+    .section { margin-bottom: 32px; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+    input[type="text"] {
+      background: #1e1e30;
+      border: 1px solid #333;
+      border-radius: 8px;
+      padding: 10px 14px;
+      color: #fff;
+      font-size: 15px;
+      width: 220px;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: #6BCB77; }
+    button {
+      padding: 10px 20px;
+      border-radius: 8px;
+      border: none;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.85; }
+    button:active { opacity: 0.7; }
+    .btn-green  { background: #6BCB77; color: #000; }
+    .btn-red    { background: #FF6B6B; color: #000; }
+    .btn-blue   { background: #4D96FF; color: #000; }
+    .btn-purple { background: #C77DFF; color: #000; }
+    .btn-gold   { background: #FFD700; color: #000; }
+    .btn-gray   { background: #444; color: #eee; }
+    .btn-purple { background: #C77DFF; color: #000; }
+    .log {
+      background: #1e1e30;
+      border: 1px solid #333;
+      border-radius: 8px;
+      padding: 12px 16px;
+      font-size: 13px;
+      font-family: monospace;
+      height: 160px;
+      overflow-y: auto;
+      color: #88ff88;
+    }
+    .log-entry { margin-bottom: 4px; }
+    .log-entry.err { color: #ff8888; }
+    .hint { font-size: 13px; color: #555; margin-top: 6px; }
+    hr { border: none; border-top: 1px solid #222; margin: 24px 0; }
+  </style>
+</head>
+<body>
+
+<h1>🎲 Board Game — Test Panel</h1>
+
+<div class="section">
+  <h2>Trigger a Roll</h2>
+  <div class="row">
+    <input type="text" id="username" placeholder="Username" value="TestViewer" />
+    <button class="btn-green" onclick="triggerRoll()">🎲 Roll Dice</button>
+    <button class="btn-gray"  onclick="triggerRoll('Alice')">Roll as Alice</button>
+    <button class="btn-gray"  onclick="triggerRoll('Bob')">Roll as Bob</button>
+    <button class="btn-gray"  onclick="triggerRoll('Charlie')">Roll as Charlie</button>
+  </div>
+  <p class="hint">Each roll uses 1 die. Run multiple rolls to see the queue in action.</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-purple" onclick="triggerSkip()">⛓️ Trigger Skip Animation</button>
+    <button class="btn-blue"   onclick="triggerDie()">🎲 Trigger +1 Die Tile</button>
+  </div>
+  <p class="hint">Skip plays the jail-bars animation; Die rolls onto a +1 Die tile for the username above.</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-red"   onclick="jail(2)">⛓️ Jail roll 1–3 (stay)</button>
+    <button class="btn-green" onclick="jail(5)">🔓 Jail roll 4–5 (move 2)</button>
+    <button class="btn-gold"  onclick="jail(6)">🎉 Jail roll 6 (move 6)</button>
+    <button class="btn-gray"  onclick="jail()">🎲 Jail roll (random)</button>
+  </div>
+  <p class="hint">Jail escape-roll: a jailed player throws a die — 1–3 stays (bars), 4–5 moves 2, 6 moves 6. (To trigger it naturally: land on a SKIP tile, then roll again.)</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-gold"  onclick="duel(1)">⚔️ Duel WIN (steal 25%)</button>
+    <button class="btn-gray"  onclick="duel(0)">🛡️ Duel LOSE (defended)</button>
+    <button class="btn-red"   onclick="duel()">⚔️ Duel (random)</button>
+  </div>
+  <p class="hint">Duel: pulls a random rival from the weekly Top 10 (or a RivalBot if none yet), both roll — attacker must roll higher to steal 25% of the rival's coins.</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-gold"   onclick="house('build')">🏗️ Build House (own it)</button>
+    <button class="btn-green"  onclick="house('collect')">🏠 Collect Rent (owner)</button>
+    <button class="btn-red"    onclick="house('rent')">💸 Pay Rent (visitor 1–5)</button>
+    <button class="btn-purple" onclick="house('steal')">⚅ Steal House (roll 6)</button>
+    <button class="btn-gold"   onclick="house('steal', true)">🗝️ Steal w/ Key (override 🏡)</button>
+    <button class="btn-gray"   onclick="clearHouses()">🧹 Demolish all houses</button>
+  </div>
+  <p class="hint">House Rent (4 tiles): first visitor builds + owns it; the owner collects flat rent; a different visitor rolls — 1–5 pays 15% of their own coins, a 6 steals the house. Build first, then try Collect / Rent / Steal. <strong>🗝️ Steal w/ Key</strong> seizes the house even when the owner is 🏡-protected (protection only stops a natural die-6) — fires the "guaranteed steal" toast.</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-red"    onclick="gamble(1)">🎲 1 · −50%</button>
+    <button class="btn-red"    onclick="gamble(2)">🎲 2 · −20%</button>
+    <button class="btn-red"    onclick="gamble(3)">🎲 3 · −10%</button>
+    <button class="btn-green"  onclick="gamble(4)">🎲 4 · +10%</button>
+    <button class="btn-green"  onclick="gamble(5)">🎲 5 · +20%</button>
+    <button class="btn-gold"   onclick="gamble(6)">🎲 6 · +50%</button>
+    <button class="btn-purple" onclick="gamble()">🎲 Gamble (random)</button>
+  </div>
+  <p class="hint">Gamble (the <strong>?</strong> tile): landing throws a second die — you win/lose that share of your <em>current</em> coins (a win pays at least 💰40). Give the user some coins first (roll a few times) to see big swings.</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-gold"  onclick="jackpot()">💰 Win Jackpot (current pot)</button>
+    <button class="btn-gold"  onclick="jackpot(2500)">💰 Win BIG Jackpot (+2500)</button>
+    <button class="btn-gray"  onclick="jackpotInfo()">🔎 Pot size</button>
+    <button class="btn-gray"  onclick="jackpotFill()">➕ Add 500 to pot</button>
+  </div>
+  <p class="hint">Jackpot (the <strong>💰</strong> tile): wins the whole hidden pot (min 💰250 + every tax anyone has paid), then it reseeds. Money-bag burst + coin rain. The pot has no on-screen meter — "Pot size" just logs it here for testing.</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Tiles — Preview each</h2>
+  <div class="row">
+    <button class="btn-green"  onclick="tile('coin')">🪙 Coin (+)</button>
+    <button class="btn-red"    onclick="tile('tax')">💸 Tax (−)</button>
+    <button class="btn-gold"   onclick="tile('bonus')">⭐ Bonus</button>
+    <button class="btn-purple" onclick="gamble()">❓ Gamble</button>
+    <button class="btn-gold"   onclick="tile('start')">🏁 START (salary)</button>
+    <button class="btn-blue"   onclick="tile('roll-again')">🎲 Die +1</button>
+    <button class="btn-purple" onclick="tile('skip')">⛓️ Skip tile</button>
+    <button class="btn-blue"   onclick="tile('booster')">🎴 Booster</button>
+  </div>
+  <p class="hint">Lands the username above on that tile so you can watch its animation + effect. (Skip <em>tile</em> shows the landing effect; the jail-bars animation is the "Trigger Skip Animation" button above.)</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Spam Queue Test</h2>
+  <div class="row">
+    <button class="btn-blue" onclick="spamRolls(3)">3 rolls at once</button>
+    <button class="btn-blue" onclick="spamRolls(6)">6 rolls at once</button>
+  </div>
+  <p class="hint">Tests the animation queue — rolls play one after another.</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Admin</h2>
+  <div class="row">
+    <button class="btn-red" onclick="resetDice()">🎲 Reset all dice to 3</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <input type="text" id="reset-username" placeholder="Username" value="fuwahanakishivt" />
+    <button class="btn-red" onclick="resetUser()">Reset that user's dice</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-red" onclick="wipeUsers()">🧨 Wipe ALL users (start fresh)</button>
+  </div>
+  <p class="hint">Deletes every player and their cards (keeps your Twitch login). Asks to confirm first.</p>
+  <div class="row" style="margin-top:8px">
+    <label style="color:#aaa;font-size:13px;display:flex;align-items:center;gap:10px;">
+      Volume
+      <input type="range" id="vol" min="0" max="1" step="0.05" value="0.8"
+             style="width:120px" oninput="setVol(this.value)" />
+      <span id="vol-label">80%</span>
+    </label>
+  </div>
+  <p class="hint">Gives every viewer their 3 daily dice back instantly.</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Leaderboard</h2>
+  <div class="row">
+    <button class="btn-gold"   onclick="showLeaderboard()">📊 Show Leaderboard</button>
+  </div>
+  <p class="hint">Slides in for 10 seconds, same as !leaderboard in chat.</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Cards — Open Booster</h2>
+  <div class="row">
+    <button class="btn-blue"   onclick="openBooster()">🎴 Open Booster (random)</button>
+    <button class="btn-gray"   onclick="openBooster(1)">★ 1</button>
+    <button class="btn-green"  onclick="openBooster(2)">★ 2</button>
+    <button class="btn-blue"   onclick="openBooster(3)">★ 3</button>
+    <button class="btn-purple" onclick="openBooster(4)">★ 4</button>
+    <button class="btn-gold"   onclick="openBooster(5)">★ 5</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-gray"  onclick="openBoosterN(1)">🎴 1 card</button>
+    <button class="btn-green" onclick="openBoosterN(2)">🎴🎴 2 cards</button>
+    <button class="btn-gold"  onclick="openBoosterN(3)">🎴🎴🎴 3 cards</button>
+  </div>
+  <p class="hint">Plays the pack-rip reveal in the left column. Star buttons force the rarity; card-count buttons force the pull size (real odds: 65% 1 card · 25% 2 · 10% 3). 2–3 cards flip through then fan out.</p>
+  <div class="row" style="margin-top:8px">
+    <select id="card-select" style="background:#1e1e30;border:1px solid #333;border-radius:8px;padding:10px 12px;color:#fff;font-size:14px;"></select>
+    <button class="btn-blue" onclick="openBoosterCard()">🎴 Open booster with THIS card</button>
+  </div>
+  <p class="hint">Force-opens a 1-card booster with the exact card selected — for testing a specific card's reveal/effect (it's also added to the username's inventory).</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-gold"  onclick="welcomePack()">🎉 Welcome (first-timer)</button>
+    <button class="btn-blue"  onclick="startPack()">🏁 Pass-START pack</button>
+  </div>
+  <p class="hint">Welcome replays the first-time sequence for the username above: "Welcome to Dandeloria!" → +7 dice → a welcome pack → then a real roll. Pass-START pack previews the free pack you get when you cross START (both use 25% 1 · 50% 2 · 25% 3 card odds).</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Cards — Activation Effect (coin cards)</h2>
+  <div class="row">
+    <button class="btn-gold"   onclick="activate('test4','gain')">👑 Triple Money (4★)</button>
+    <button class="btn-gray"   onclick="activate('test1','gain')">🍀 Lucky +25% (1★)</button>
+    <button class="btn-green"  onclick="activate('test2','loss')">🛡️ Loss Halved (2★)</button>
+    <button class="btn-blue"   onclick="activate('test3','loss')">🚫 Loss Blocked (3★)</button>
+    <button class="btn-gray"   onclick="activate('card7','loss')">🧥 Loss −25% (1★)</button>
+  </div>
+  <p class="hint">Plays a roll, then the card pops above the character and flies big to the left with the effect text. (Only coin cards activate this way — the event cards 🗝️/🏡/⚔️ act on House/Duel tiles.)</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-gold"   onclick="giveCard('test5')">🗝️ Give Master Key (steal)</button>
+    <button class="btn-blue"   onclick="giveCard('card9')">🏡 Give Home Deed (protect)</button>
+    <button class="btn-purple" onclick="giveCard('card10')">⚔️ Give Duelist's Charm</button>
+    <button class="btn-red"    onclick="clearCards()">🗑️ Clear cards</button>
+  </div>
+  <p class="hint">Event cards are <em>passive</em>: give one to the username above, then do a real <strong>!roll</strong> (or the Roll buttons) until they land on a House/Duel tile to see it fire (🗝️ always steals · 🏡 your house can't be stolen · ⚔️ you can't lose a duel).</p>
+
+  <h2 style="margin-top:14px">Cards — Activation on Event Tiles</h2>
+  <div class="row">
+    <button class="btn-gold"   onclick="duel(1, {activate:'test4'})">⚔️ Duel WIN + 👑 ×3</button>
+    <button class="btn-purple" onclick="duel(1, {protect:1})">⚔️ Duel Protected (⚔️ card)</button>
+    <button class="btn-gray"   onclick="duel(1, {broke:1})">⚔️ Duel WIN — broke rival (nothing to steal)</button>
+    <button class="btn-gold"   onclick="jackpot(500, 'test4')">💰 Jackpot + 👑 ×3</button>
+    <button class="btn-purple" onclick="gamble(6, 'test4')">❓ Gamble WIN + 👑 ×3</button>
+    <button class="btn-blue"   onclick="gamble(1, 'test3')">❓ Gamble LOSE + 🚫 Block</button>
+    <button class="btn-green"  onclick="gamble(1, 'test2')">❓ Gamble LOSE + 🛡️ Half</button>
+    <button class="btn-green"  onclick="house('collect', false, 'test1')">🏠 Collect Rent + 🍀 +25%</button>
+    <button class="btn-blue"   onclick="house('rent', false, 'test3')">💸 Pay Rent + 🚫 Block</button>
+    <button class="btn-green"  onclick="house('rent', false, 'test2')">💸 Pay Rent + 🛡️ Half (less loss)</button>
+  </div>
+  <p class="hint">Each lands on the event tile, resolves it, then plays the card activation — the coin card flies from the character (or the ⚔️/🏡 event card flies in) to the left, exactly like the normal-tile activation. Duel/Jackpot/Gamble use the gain card; Pay Rent uses the loss-blocker.</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Cards — Inventory / Collection</h2>
+  <div class="row">
+    <button class="btn-blue" onclick="showInv()">🎒 Show Inventory</button>
+    <button class="btn-gold" onclick="showCol()">📖 Show Collection</button>
+    <button class="btn-green" onclick="showDice()">🎲 Show Dice (!dice)</button>
+    <button class="btn-red"  onclick="clearCards()">🗑️ Reset Cards</button>
+  </div>
+  <p class="hint">Shows the cards owned by the username above (open some boosters first to fill it). Reset Cards wipes that user's whole inventory.</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Sound Preview</h2>
+  <div class="row">
+<button class="btn-gray" onclick="playJump()">⬆️ Jump</button>
+    <button class="btn-gray" onclick="playDieHit()">💥 Die Hit</button>
+    <button class="btn-gray" onclick="playTok()">🔘 Tile Hop</button>
+    <button class="btn-gray" onclick="playJailShut()">🚔 Jail Shut</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-green"  onclick="playCoin()">🪙 Coin</button>
+    <button class="btn-gold"   onclick="playBonus()">⭐ Bonus</button>
+    <button class="btn-red"    onclick="playTax()">💸 Tax</button>
+    <button class="btn-purple" onclick="playSkip()">⏭️ Skip</button>
+    <button class="btn-blue"   onclick="playRollAgain()">🎲 Die +1</button>
+    <button class="btn-purple" onclick="playMystery()">❓ Mystery</button>
+    <button class="btn-gold"   onclick="playLapComplete()">🏆 Lap Complete</button>
+  </div>
+  <p class="hint" style="margin-top:8px">Sounds are generated live — no audio files needed.</p>
+</div>
+
+<hr>
+
+<div class="section">
+  <h2>Log</h2>
+  <div class="log" id="log"></div>
+</div>
+
+<script src="js/sounds.js"></script>
+<script>
+  const names = ['TestViewer', 'Alice', 'Bob', 'Charlie', 'Dave', 'Eve', 'Fiona', 'George'];
+
+  async function api(path) {
+    try {
+      const res = await fetch(path);
+      const data = await res.json();
+      log(`GET ${path} → ${JSON.stringify(data)}`);
+      return data;
+    } catch (e) {
+      log(`ERROR: ${e.message}`, true);
+    }
+  }
+
+  function triggerRoll(name) {
+    const username = name || document.getElementById('username').value || 'TestViewer';
+    api(`/api/roll?username=${encodeURIComponent(username)}`);
+  }
+
+  function triggerSkip(name) {
+    const username = name || document.getElementById('username').value || 'TestViewer';
+    api(`/api/test/skip?username=${encodeURIComponent(username)}`);
+  }
+
+  function triggerDie(name) {
+    const username = name || document.getElementById('username').value || 'TestViewer';
+    api(`/api/test/die?username=${encodeURIComponent(username)}`);
+  }
+
+  function tile(type) {
+    api(`/api/test/tile?type=${encodeURIComponent(type)}&username=${encodeURIComponent(currentUser())}`);
+  }
+
+  function jail(die) {
+    const d = die ? `&die=${die}` : '';
+    api(`/api/test/jail?username=${encodeURIComponent(currentUser())}${d}`);
+  }
+
+  function duel(win, opts) {
+    opts = opts || {};
+    let qs = (win === 1 || win === 0) ? `&win=${win}` : '';
+    if (opts.protect) qs += '&protect=1';
+    if (opts.broke) qs += '&broke=1';
+    if (opts.activate) qs += `&activate=${opts.activate}`;
+    api(`/api/test/duel?username=${encodeURIComponent(currentUser())}${qs}`);
+  }
+
+  function house(action, viaCard, activate) {
+    let qs = `&action=${action}`;
+    if (viaCard) qs += '&card=1';
+    if (activate) qs += `&activate=${activate}`;
+    api(`/api/test/house?username=${encodeURIComponent(currentUser())}${qs}`);
+  }
+
+  function gamble(die, activate) {
+    let qs = die ? `&die=${die}` : '';
+    if (activate) qs += `&activate=${activate}`;
+    api(`/api/test/gamble?username=${encodeURIComponent(currentUser())}${qs}`);
+  }
+
+  function jackpot(fill, activate) {
+    let qs = fill ? `&fill=${fill}` : '';
+    if (activate) qs += `&activate=${activate}`;
+    api(`/api/test/jackpot?username=${encodeURIComponent(currentUser())}${qs}`);
+  }
+  function jackpotInfo() { api('/api/admin/jackpot'); }
+  function jackpotFill() { api('/api/admin/jackpot?fill=500'); }
+
+  function clearHouses() {
+    api('/api/admin/clear-houses');
+  }
+
+  function spamRolls(count) {
+    for (let i = 0; i < count; i++) {
+      const name = names[i % names.length];
+      setTimeout(() => api(`/api/roll?username=${encodeURIComponent(name)}`), i * 100);
+    }
+  }
+
+  function showLeaderboard() {
+    api('/api/leaderboard/show');
+  }
+
+  function resetDice() {
+    api('/api/admin/reset-dice');
+  }
+
+  function resetUser() {
+    const u = document.getElementById('reset-username').value.trim();
+    if (!u) return;
+    api(`/api/admin/reset-user?username=${encodeURIComponent(u)}`);
+  }
+
+  function wipeUsers() {
+    if (!confirm('Delete ALL players and their cards? This cannot be undone.')) return;
+    api('/api/admin/wipe-users');
+  }
+
+  function currentUser() {
+    return document.getElementById('username').value || 'TestViewer';
+  }
+
+  function openBooster(rarity) {
+    const r = rarity ? `&rarity=${rarity}` : '';
+    api(`/api/test/booster?username=${encodeURIComponent(currentUser())}${r}`);
+  }
+
+  function openBoosterN(count) {
+    api(`/api/test/booster?username=${encodeURIComponent(currentUser())}&count=${count}`);
+  }
+
+  function openBoosterCard() {
+    const card = document.getElementById('card-select').value;
+    if (card) api(`/api/test/booster?username=${encodeURIComponent(currentUser())}&card=${card}&count=1`);
+  }
+
+  // Populate the card dropdown from the live catalogue.
+  fetch('/api/cards').then(r => r.json()).then(d => {
+    const sel = document.getElementById('card-select');
+    if (sel && d.cards) sel.innerHTML = d.cards
+      .map(c => `<option value="${c.id}">${'★'.repeat(c.stars)} ${c.name}</option>`).join('');
+  }).catch(() => {});
+
+  function welcomePack() { api(`/api/test/welcome?username=${encodeURIComponent(currentUser())}`); }
+  function startPack() { api(`/api/test/startpack?username=${encodeURIComponent(currentUser())}`); }
+
+  function activate(card, type) {
+    api(`/api/test/activate?username=${encodeURIComponent(currentUser())}&card=${card}&type=${type}`);
+  }
+
+  function giveCard(card) { api(`/api/admin/give-card?username=${encodeURIComponent(currentUser())}&card=${card}`); }
+
+  function showInv() { api(`/api/test/inventory?username=${encodeURIComponent(currentUser())}`); }
+  function showCol() { api(`/api/test/collection?username=${encodeURIComponent(currentUser())}`); }
+  function showDice() { api(`/api/test/dice?username=${encodeURIComponent(currentUser())}`); }
+  function clearCards() { api(`/api/admin/clear-cards?username=${encodeURIComponent(currentUser())}`); }
+
+  function setVol(v) {
+    document.getElementById('vol-label').textContent = Math.round(v * 100) + '%';
+    // Post volume to overlay if it's open in another tab — just log here
+    log(`Volume set to ${Math.round(v * 100)}%`);
+  }
+
+  function log(msg, isErr = false) {
+    const el = document.getElementById('log');
+    const line = document.createElement('div');
+    line.className = 'log-entry' + (isErr ? ' err' : '');
+    line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+    el.appendChild(line);
+    el.scrollTop = el.scrollHeight;
+  }
+</script>
+
+</body>
+</html>

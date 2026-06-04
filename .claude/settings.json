@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(cd c:\\\\Game\\\\backend; $p = Start-Process npx -ArgumentList 'tsx src/server.ts' -PassThru -RedirectStandardOutput out.log -RedirectStandardError err.log -NoNewWindow; Start-Sleep -Seconds 6; try { Invoke-RestMethod 'http://localhost:3000/api/roll?username=DiceTest' | Out-Null; $state = Invoke-RestMethod 'http://localhost:3000/api/state'; $v = $state.viewers.PSObject.Properties | Where-Object { $_.Value.username -eq 'dicetest' } | Select-Object -First 1; $v.Value | Select-Object username, diceAvailable, dailyDice, watchDice, position | Format-List } finally { Stop-Process -Id $p.Id -Force; })"
+    ]
+  }
+}

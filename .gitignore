@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Secrets (Twitch client secret etc.) — .env.example stays tracked
+.env
+
+# Databases & backups — real player data; back these up separately, never commit
+backend/data/
+
+# Dev-only artifacts
+backend/verify-shots/
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
