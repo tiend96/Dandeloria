@@ -5,9 +5,12 @@ function getCharacterCenter() {
   const area  = document.getElementById('strip-area');
   const tr = token.getBoundingClientRect();
   const ar = area.getBoundingClientRect();
+  // Coins are appended INTO strip-area (which is CSS-scaled) — convert the scaled screen
+  // delta back to the panel's local space so they land on the character.
+  const s = (typeof panelScale === 'function') ? panelScale() : 1;
   return {
-    x: tr.left - ar.left + tr.width  / 2,
-    y: tr.top  - ar.top  + tr.height / 2,
+    x: (tr.left - ar.left + tr.width  / 2) / s,
+    y: (tr.top  - ar.top  + tr.height / 2) / s,
   };
 }
 

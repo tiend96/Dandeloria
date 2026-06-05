@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import fastifyCors from '@fastify/cors';
 import fastifyWebSocket, { type WebsocketHandler } from '@fastify/websocket';
 import path from 'path';
+import fs from 'fs';
 import { WebSocket } from 'ws';
 
 import db from './db';
@@ -28,10 +29,23 @@ import {
   getAllHouses,
   setHouseOwner,
   clearAllHouses,
+  getCafe,
+  getAllCafes,
+  setCafeOwner,
+  clearAllCafes,
   getJackpotPot,
   addToJackpotPot,
   resetJackpotPot,
   grantWelcome,
+  getWeeklyRank,
+  getPlayerCount,
+  recordEvent,
+  getRecentEvents,
+  clampPositionsToBoard,
+  remapHouses,
+  remapCafes,
+  pruneOwnership,
+  type Viewer,
 } from './db';
 import {
   BOARD,
@@ -40,19 +54,33 @@ import {
   DICE_CAP,
   DAILY_DICE,
   HOUSE_RENT_PERCENT,
-  HOUSE_OWNER_RENT,
   HOUSE_STEAL_ROLL,
+  PROPERTY_OWNER_DICE,
+  TAX_PERCENT_SHARE,
+  CAFE_TOLL_PERCENT,
+  CAFE_TOLL_MIN,
+  CAFE_TOLL_CAP,
   GAMBLE_OUTCOMES,
   GAMBLE_MIN_GAIN,
   JACKPOT_TAX_SHARE,
   WELCOME_DICE,
+  START_BALANCE,
+  START_SALARY,
+  START_LAND_BONUS,
+  SALARY_LAP_BONUS,
+  WATCH_BONUS_INTERVAL_MINUTES,
+  salaryFor,
   rollDice,
   advancePosition,
   resolveTileEffect,
 } from './game';
-import { CARDS, CARD_BY_ID, RARITIES, rollCard, rollBoosterSize, rollWelcomeBoosterSize, decorate, buildInventory, buildCollection, applyCardEffects, ownsEffectKind, effectLabel, eventCard } from './cards';
+import { CARDS, CARD_BY_ID, RARITIES, rollCard, rollBoosterSize, decorate, buildInventory, buildCollection, applyCardEffects, ownsEffectKind, effectLabel, eventCard } from './cards';
 import { setupTwitch, exchangeCode, listRewards, createRollReward } from './twitch';
 import { startCrons } from './cron';
+import { loadConfig, getConfig, setBoard, setCards, setRarities, setTunables } from './config';
+
+// Apply any saved board/card/tunable edits over the code defaults BEFORE anything reads them.
+loadConfig();
 
 const PORT = Number(process.env.PORT ?? 3000);
 const CLIENT_ID = process.env.TWITCH_CLIENT_ID ?? '';
@@ -122,6 +150,10 @@ function buildState() {
       tileId: h.tile_id,
       owner: { displayName: h.owner_name, profileImage: h.owner_image },
     })),
+    cafes: getAllCafes().map((c) => ({
+      tileId: c.tile_id,
+      owner: { displayName: c.owner_name, profileImage: c.owner_image },
+    })),
     jackpotPot: getJackpotPot(), // included for completeness; the overlay shows no meter
     leaderboard: lbPayload(),
   };
@@ -158,9 +190,30 @@ function broadcastCollection(twitchId: string): void {
   broadcast({ type: 'show-collection', displayName: viewer.display_name, ...col });
 }
 
+// The per-bucket dice cap for a viewer (a seam for the subscriber-cap perk in Phase E).
+function diceCapFor(_viewer: Viewer): number {
+  return DICE_CAP;
+}
+
+// Live "minutes until the next watchtime die": the persisted progress (set every 5-min
+// poll) plus an interpolation of the time elapsed since that last poll IF the viewer looks
+// still-present (last poll within ~1.2 intervals). null when their watch bucket is full.
+function watchMinutesToNext(viewer: Viewer): number | null {
+  if (viewer.watch_dice >= diceCapFor(viewer)) return null; // bucket full → no "next" yet
+  const interval = WATCH_BONUS_INTERVAL_MINUTES;
+  let progress = viewer.watch_progress_minutes ?? 0;
+  const lastPoll = viewer.last_watch_poll_at ? Date.parse(viewer.last_watch_poll_at) : NaN;
+  if (!Number.isNaN(lastPoll)) {
+    const sinceMin = (Date.now() - lastPoll) / 60000;
+    if (sinceMin >= 0 && sinceMin <= 6) progress = Math.min(interval, progress + sinceMin);
+  }
+  return Math.max(1, Math.ceil(interval - progress));
+}
+
 function broadcastDice(twitchId: string): void {
   const viewer = getViewer(twitchId);
   if (!viewer) return;
+  const cap = diceCapFor(viewer);
   broadcast({
     type: 'dice-info',
     displayName: viewer.display_name,
@@ -169,6 +222,85 @@ function broadcastDice(twitchId: string): void {
     watch: viewer.watch_dice,
     welcome: viewer.welcome_dice,
     total: viewer.daily_dice + viewer.watch_dice + viewer.welcome_dice,
+    cap,                                   // per-bucket cap → "X/CAP" in the popup
+    minutesToNextWatch: watchMinutesToNext(viewer), // ~min to the next watch die (null = bucket full)
+  });
+}
+
+// !money / !rank — this player's weekly rank, weekly coins, current balance, all-time money.
+function broadcastMoney(twitchId: string): void {
+  const viewer = getViewer(twitchId);
+  if (!viewer) return;
+  broadcast({
+    type: 'money-info',
+    displayName: viewer.display_name,
+    profileImage: viewer.profile_image ?? '',
+    coins: viewer.coins,
+    weeklyCoins: viewer.weekly_coins,
+    lifetimeEarned: viewer.lifetime_earned,
+    rank: getWeeklyRank(twitchId),
+    totalPlayers: getPlayerCount(),
+  });
+}
+
+// !houses / !house — who owns each BUILDING (House tiles + the Cafe), and which are "for sale".
+function broadcastHouses(): void {
+  const houseOwners = new Map(getAllHouses().map((h) => [h.tile_id, h]));
+  const cafeOwners = new Map(getAllCafes().map((c) => [c.tile_id, c]));
+  const houses = BOARD
+    .filter((t) => t.type === 'house' || t.type === 'cafe')
+    .map((t) => {
+      const o = t.type === 'cafe' ? cafeOwners.get(t.id) : houseOwners.get(t.id);
+      return {
+        tileId: t.id,
+        kind: t.type,                                  // 'house' | 'cafe' → emoji on the overlay
+        emoji: t.type === 'cafe' ? '☕' : '🏠',
+        owner: o ? { displayName: o.owner_name, profileImage: o.owner_image } : null,
+      };
+    });
+  broadcast({ type: 'houses-info', houses });
+}
+
+// !map / !board — the whole board (drawn as a square loop) + where the caller is now +
+// the current House owners (so the map shows who owns each 🏠).
+function broadcastBoardMap(twitchId?: string): void {
+  const viewer = twitchId ? getViewer(twitchId) : null;
+  broadcast({
+    type: 'board-map',
+    board: BOARD,
+    you: viewer
+      ? { position: viewer.position, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '' }
+      : null,
+    houses: getAllHouses().map((h) => ({
+      tileId: h.tile_id,
+      owner: { displayName: h.owner_name, profileImage: h.owner_image },
+    })),
+    cafes: getAllCafes().map((c) => ({
+      tileId: c.tile_id,
+      owner: { displayName: c.owner_name, profileImage: c.owner_image },
+    })),
+  });
+}
+
+// !rules — a rules screen (key tunables passed in so the text never drifts from the game).
+function broadcastRules(): void {
+  broadcast({
+    type: 'rules-info',
+    rules: {
+      startBalance: START_BALANCE,
+      salaryBase: START_SALARY,
+      salaryLapBonus: SALARY_LAP_BONUS,
+      startLandBonus: Math.round(START_LAND_BONUS * 100),
+      dailyDice: DAILY_DICE,
+      diceCap: DICE_CAP,
+      welcomeDice: WELCOME_DICE,
+      watchInterval: WATCH_BONUS_INTERVAL_MINUTES,
+      houseRentPercent: Math.round(HOUSE_RENT_PERCENT * 100),
+      cafeTollPercent: Math.round(CAFE_TOLL_PERCENT * 100),
+      propertyDice: PROPERTY_OWNER_DICE,
+      taxPercent: Math.round(TAX_PERCENT_SHARE * 100),
+      gambleMinGain: GAMBLE_MIN_GAIN,
+    },
   });
 }
 
@@ -212,15 +344,17 @@ async function processRoll(
   // pack. It plays BEFORE their first roll. Once welcomed, never again.
   let welcome: object | null = null;
   if (!viewer.welcomed) {
-    grantWelcome(twitchId, WELCOME_DICE);
+    grantWelcome(twitchId, WELCOME_DICE, START_BALANCE);
     const refreshed = getViewer(twitchId)!;
     viewer.welcome_dice = refreshed.welcome_dice;
     viewer.welcomed = refreshed.welcomed;
+    viewer.coins = refreshed.coins;
+    viewer.weekly_coins = refreshed.weekly_coins;
     viewer.position = 0;
     welcome = {
       dice: WELCOME_DICE,
       text: 'Welcome to Dandeloria!',
-      booster: openBooster(twitchId, { size: rollWelcomeBoosterSize() }),
+      booster: openBooster(twitchId, { size: rollBoosterSize() }),
     };
   }
 
@@ -230,76 +364,64 @@ async function processRoll(
       twitchId,
       displayName: viewer.display_name,
       profileImage: viewer.profile_image,
+      minutesToNextWatch: watchMinutesToNext(viewer), // ~min to the next watch die (null = bucket full)
     });
     return;
   }
 
+  // ── Determine this turn's move ──────────────────────────────────────────────
+  // Normal turn = a fresh die. A jailed player instead rolls to break out: 6 → move 6;
+  // 4–5 → move 2; 1–3 → stay jailed this turn. On a SUCCESSFUL escape we do NOT return
+  // early — the move falls through the same landing pipeline below so the destination
+  // tile's effect (coins / booster / duel / house / gamble / jackpot) actually resolves.
+  let dice: number;
+  let escapeInfo: { escapeDie: number } | null = null;
   if (viewer.skip_next) {
-    // ── Jail escape-roll ──────────────────────────────────────────────────────
-    // A jailed player rolls a die to break out: 6 → escape + move 6; 4–5 → escape
-    // + move 2; 1–3 → stay this turn (jail bars). Always frees them afterwards
-    // (jail costs at most one turn) and consumes one die (watchtime first).
     const escapeDie = rollDice();
     const escaped = escapeDie >= 4;
     const move = escapeDie === 6 ? 6 : escaped ? 2 : 0;
-
-    let newDaily = viewer.daily_dice;
-    let newWatch = viewer.watch_dice;
-    let newWelcome = viewer.welcome_dice;
-    if (newWatch > 0) newWatch -= 1;
-    else if (newDaily > 0) newDaily -= 1;
-    else newWelcome -= 1;
-
-    let newPos = viewer.position;
-    let passedStart = false;
-    let escCoins = viewer.coins;
-    let escWeekly = viewer.weekly_coins;
-    let escTiles = viewer.total_tiles;
-    let escLaps = viewer.laps;
-    if (escaped) {
-      const adv = advancePosition(viewer.position, move);
-      newPos = adv.newPos;
-      passedStart = adv.passedStart;
-      escTiles += move;
-      escLaps += adv.lapsGained;
-      if (passedStart) { escCoins += 100; escWeekly += 100; } // salary if they cross START
+    if (!escaped) {
+      // Stay jailed this turn: spend one die, free them for next turn, show the bars.
+      let nDaily = viewer.daily_dice, nWatch = viewer.watch_dice, nWelcome = viewer.welcome_dice;
+      if (nWatch > 0) nWatch -= 1; else if (nDaily > 0) nDaily -= 1; else nWelcome -= 1;
+      updateViewerState(twitchId, {
+        coins: viewer.coins,
+        weekly_coins: viewer.weekly_coins,
+        total_tiles: viewer.total_tiles,
+        laps: viewer.laps,
+        position: viewer.position,
+        daily_dice: nDaily,
+        watch_dice: nWatch,
+        welcome_dice: nWelcome,
+        skip_next: 0,
+      });
+      addRollStats(twitchId, 0, 1); // a failed escape still spends a die
+      broadcast({
+        type: 'jail-attempt',
+        twitchId,
+        displayName: viewer.display_name,
+        profileImage: viewer.profile_image,
+        escapeDie,
+        escaped: false,
+        move: 0,
+        fromTile: viewer.position,
+        toTile: viewer.position,
+        passedStart: false,
+        newCoins: viewer.coins,
+        newLaps: viewer.laps,
+        newDice: nDaily + nWatch + nWelcome,
+      });
+      broadcast({ type: 'leaderboard', ...lbPayload() });
+      return;
     }
-
-    updateViewerState(twitchId, {
-      coins: escCoins,
-      weekly_coins: escWeekly,
-      total_tiles: escTiles,
-      laps: escLaps,
-      position: newPos,
-      daily_dice: newDaily,
-      watch_dice: newWatch,
-      welcome_dice: newWelcome,
-      skip_next: 0,
-    });
-
-    // All-time stats: an escape-roll also uses a die (+ any salary earned breaking out).
-    addRollStats(twitchId, escCoins - viewer.coins, 1);
-
-    broadcast({
-      type: 'jail-attempt',
-      twitchId,
-      displayName: viewer.display_name,
-      profileImage: viewer.profile_image,
-      escapeDie,
-      escaped,
-      move,
-      fromTile: viewer.position,
-      toTile: newPos,
-      passedStart,
-      newCoins: escCoins,
-      newLaps: escLaps,
-      newDice: newDaily + newWatch + newWelcome,
-    });
-    broadcast({ type: 'leaderboard', ...lbPayload() });
-    return;
+    // Escaped → free them; the `move` runs through the normal landing pipeline below.
+    escapeInfo = { escapeDie };
+    viewer.skip_next = 0;
+    dice = move;
+  } else {
+    dice = rollDice();
   }
 
-  const dice = rollDice();
   const fromTile = viewer.position;
   const { newPos, passedStart, lapsGained } = advancePosition(fromTile, dice);
   const tile = BOARD[newPos];
@@ -309,13 +431,24 @@ async function processRoll(
   let newWeeklyCoins = viewer.weekly_coins;
   let newSkipNext = 0;
   let extraRoll = false;
+  let propertyDie = 0; // dice granted for landing on your OWN house/cafe (free die, no coins)
 
-  // Salary for passing start — plus a free pack (same generous rates as the welcome pack).
+  // Salary for passing start — escalates with laps already done (salaryFor) — plus a free
+  // pack (same generous rates as the welcome pack).
   let startPack: object | null = null;
+  let salary = 0;
   if (passedStart) {
-    newCoins += 100;
-    newWeeklyCoins += 100;
-    startPack = openBooster(twitchId, { size: rollWelcomeBoosterSize() });
+    salary = salaryFor(viewer.laps); // viewer.laps = laps completed BEFORE this one
+    // Landing EXACTLY on START (a bullseye) pays a START_LAND_BONUS (+50%) on top.
+    const bullseye = effect.type === 'start'; // newPos === 0
+    if (bullseye) salary = Math.round(salary * (1 + START_LAND_BONUS));
+    newCoins += salary;
+    newWeeklyCoins += salary;
+    // A normal pass-START gives a free pack; a jailbreak that crosses START gets the
+    // salary only (no pack) — matching the prior jail behaviour.
+    if (!escapeInfo) startPack = openBooster(twitchId, { size: rollBoosterSize() });
+    // Landing exactly ON START shows the tile message — reflect the real (bonus) amount.
+    if (bullseye) effect.message = `🎯 BULLSEYE on START — +💰${salary} (incl. +${Math.round(START_LAND_BONUS * 100)}%)!`;
   }
 
   // Best-owned coin card applied to ANY +gain / -loss a player sees — tiles, gamble,
@@ -323,6 +456,14 @@ async function processRoll(
   // owned). `tid` lets it run for the roller OR the other side of a PvP transfer.
   const cardCoins = (tid: string, delta: number) =>
     applyCardEffects(delta, Object.keys(getViewerCardCounts(tid)));
+
+  // Percent-tax tile: the loss is a share of the player's CURRENT coins (computed here,
+  // since resolveTileEffect has no DB state). Then it flows through the SAME card +
+  // jackpot-feed path as a flat tax below.
+  if (effect.type === 'tax-percent') {
+    effect.coins = -Math.floor(viewer.coins * TAX_PERCENT_SHARE);
+    effect.message = `Border Tax — ${Math.round(TAX_PERCENT_SHARE * 100)}%! ${effect.coins} coins`;
+  }
 
   // Tile effect — auto-apply the best card the viewer owns for this gain/loss
   let cardActivation: object | null = null;
@@ -344,8 +485,8 @@ async function processRoll(
     const coinsBefore = newCoins;
     newCoins = Math.max(0, newCoins + appliedCoins);
     newWeeklyCoins = Math.max(0, newWeeklyCoins + appliedCoins);
-    // Tax losses feed the hidden jackpot pot (the coins actually removed).
-    if (effect.type === 'tax' && appliedCoins < 0) {
+    // Tax losses (flat OR percent) feed the hidden jackpot pot (the coins actually removed).
+    if ((effect.type === 'tax' || effect.type === 'tax-percent') && appliedCoins < 0) {
       const lost = coinsBefore - newCoins;
       if (lost > 0) addToJackpotPot(lost * JACKPOT_TAX_SHARE);
     }
@@ -371,9 +512,13 @@ async function processRoll(
       const oppViewer = getViewer(opp.twitch_id);
       const attackerDie = rollDice();
       const defenderDie = rollDice();
-      // A ⚔️ duel-protect card on the defender repels the attack regardless of the dice.
-      const defenderProtected = ownsEffectKind(getViewerCardCounts(opp.twitch_id), 'duel-protect');
-      const win = attackerDie > defenderDie && !defenderProtected;
+      // A ⚔️ duel-protect card on the defender repels an attack that WOULD have landed.
+      // It only "engages" (and animates) when the attacker actually out-rolled — if the
+      // defender wins on the dice anyway, the card stays dormant (not shown as wasted).
+      const ownsDuelProtect = ownsEffectKind(getViewerCardCounts(opp.twitch_id), 'duel-protect');
+      const attackerOutrolled = attackerDie > defenderDie;
+      const protectionEngaged = attackerOutrolled && ownsDuelProtect;
+      const win = attackerOutrolled && !ownsDuelProtect;
       let amount = win ? Math.floor((oppViewer?.coins ?? 0) * 0.25) : 0;
       if (win && amount > 0) {
         // Both sides' cards activate: defender's loss card softens the hit, attacker's
@@ -389,8 +534,8 @@ async function processRoll(
       duel = {
         opponent: { displayName: opp.display_name, profileImage: opp.profile_image },
         attackerDie, defenderDie, win, amount,
-        defenderProtected: defenderProtected ? effectLabel('duel-protect') : null,
-        defenderCard: defenderProtected ? eventCard('duel-protect') : null,
+        defenderProtected: protectionEngaged ? effectLabel('duel-protect') : null,
+        defenderCard: protectionEngaged ? eventCard('duel-protect') : null,
       };
     }
   }
@@ -405,13 +550,9 @@ async function processRoll(
       setHouseOwner(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
       house = { action: 'build', tileId: newPos, owner: me };
     } else if (existing.owner_id === twitchId) {
-      // Owner collects flat rent on their own house (gain cards boost the take).
-      const cc = cardCoins(twitchId, HOUSE_OWNER_RENT);
-      if (cc.activated) cardActivation = cc.activated;
-      const amount = cc.coins;
-      newCoins += amount;
-      newWeeklyCoins += amount;
-      house = { action: 'collect', tileId: newPos, amount, owner: me };
+      // Owner landing on their own house gets a FREE DIE (not coins) — see the dice section.
+      propertyDie = PROPERTY_OWNER_DICE;
+      house = { action: 'collect', tileId: newPos, dice: PROPERTY_OWNER_DICE, owner: me };
     } else {
       // Different visitor: roll a die. A 6 (or a 🗝️ guaranteed-steal card) seizes the
       // house — unless the owner holds a 🏡 protect card, which downgrades it to rent.
@@ -456,6 +597,75 @@ async function processRoll(
         };
       }
     }
+  }
+
+  // Cafe tile (landing): build an unowned cafe, get a FREE DIE on your own, or SEIZE
+  // someone else's. The toll for PASSING a cafe is handled separately below.
+  let cafe: object | null = null;
+  if (effect.type === 'cafe') {
+    const existing = getCafe(newPos);
+    const me = { displayName: viewer.display_name, profileImage: viewer.profile_image ?? '' };
+    if (!existing) {
+      setCafeOwner(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
+      cafe = { action: 'build', tileId: newPos, owner: me };
+    } else if (existing.owner_id === twitchId) {
+      // Owner landing on their own cafe gets a FREE DIE (not coins) — see the dice section.
+      propertyDie = PROPERTY_OWNER_DICE;
+      cafe = { action: 'own', tileId: newPos, dice: PROPERTY_OWNER_DICE, owner: me };
+    } else {
+      // Landing on someone ELSE's cafe tries to SEIZE it. Event-card precedence mirrors the
+      // house: a 🗝️ `house-steal` card ALWAYS takes it (overriding protection); a 🏡
+      // `house-protect` card on the owner BLOCKS a plain landing-steal. So
+      // `steal = cardSteal || !ownerProtected`.
+      const oldOwner = { displayName: existing.owner_name, profileImage: existing.owner_image };
+      const cardSteal = ownsEffectKind(getViewerCardCounts(twitchId), 'house-steal');
+      const ownerProtected = ownsEffectKind(getViewerCardCounts(existing.owner_id), 'house-protect');
+      const steal = cardSteal || !ownerProtected;
+      if (steal) {
+        setCafeOwner(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
+        // The 🗝️/🏡 clash only "engages" (and animates) when the key actually beat a shield.
+        const overrode = cardSteal && ownerProtected;
+        cafe = {
+          action: 'steal', tileId: newPos, oldOwner, owner: me,
+          forcedBy: overrode ? effectLabel('house-steal') : null,
+          stealCard: overrode ? eventCard('house-steal') : null,
+          brokeCard: overrode ? eventCard('house-protect') : null,
+        };
+      } else {
+        // 🏡 protected — the owner keeps their cafe; nothing is seized.
+        cafe = {
+          action: 'protected', tileId: newPos, owner: oldOwner, visitor: me,
+          blockedBy: effectLabel('house-protect'), protectCard: eventCard('house-protect'),
+        };
+      }
+    }
+  }
+
+  // Cafe toll (PASS-BY): any owned cafe the move passed OVER (strictly between the start
+  // and the landing tile — landing on it is the steal above) charges the roller a capped %
+  // of their coins, paid to the owner. The passer's LOSS cards (Halved / −25% / Loss Blocked)
+  // DO apply here, and ride their OWN cardActivation so the overlay can animate the card on
+  // the pass — separately from the landing tile's card.
+  let cafeToll: object | null = null;
+  for (let step = 1; step < dice; step++) {
+    const pos = (fromTile + step) % BOARD_SIZE;
+    if (BOARD[pos].type !== 'cafe') continue;
+    const c = getCafe(pos);
+    if (!c || c.owner_id === twitchId) continue; // unowned, or it's the roller's own cafe
+    const base = Math.min(CAFE_TOLL_CAP, Math.max(CAFE_TOLL_MIN, Math.floor(viewer.coins * CAFE_TOLL_PERCENT)));
+    // Loss cards reduce what's paid (cardCoins returns the softened, still-negative delta).
+    const payCC = cardCoins(twitchId, -base);
+    let paid = Math.min(-payCC.coins, Math.max(0, newCoins)); // >= 0, can't pay more than you hold
+    if (paid > 0) {
+      newCoins -= paid;
+      newWeeklyCoins = Math.max(0, newWeeklyCoins - paid);
+      adjustCoins(c.owner_id, paid); // owner receives what was actually paid
+    }
+    cafeToll = {
+      tileId: pos, owner: { displayName: c.owner_name, profileImage: c.owner_image },
+      amount: paid, cardActivation: payCC.activated, // the toll's own card (loss-reducer), animated on the pass
+    };
+    break; // a single roll passes at most one cafe (only one cafe tile on the board)
   }
 
   // Gamble tile: roll a SECOND die; win/lose that share of the player's CURRENT coins.
@@ -513,6 +723,8 @@ async function processRoll(
     else if (spentBucket === 'daily') newDaily = Math.min(newDaily + 1, DICE_CAP);
     else newWelcome += 1;
   }
+  // Landing on your OWN house/cafe pays a free die into the daily bucket (capped).
+  if (propertyDie > 0) newDaily = Math.min(newDaily + propertyDie, DICE_CAP);
   const newDice = newDaily + newWatch + newWelcome;
 
   updateViewerState(twitchId, {
@@ -534,7 +746,10 @@ async function processRoll(
   addRollStats(twitchId, newCoins - viewer.coins, 1);
 
   broadcast({
-    type: 'roll',
+    // A jailbreak rides the SAME landing payload as a roll (so the destination tile's
+    // effect animates) but as a 'jail-attempt' so the overlay plays the break-out first.
+    type: escapeInfo ? 'jail-attempt' : 'roll',
+    ...(escapeInfo ? { escaped: true, escapeDie: escapeInfo.escapeDie, move: dice } : {}),
     twitchId,
     username: viewer.username,
     displayName: viewer.display_name,
@@ -543,8 +758,12 @@ async function processRoll(
     fromTile,
     toTile: newPos,
     passedStart,
+    salary,
     effect,
     newCoins,
+    weeklyCoinsBefore: viewer.weekly_coins, // pre-roll weekly balance → badge starts here…
+    weeklyCoins: newWeeklyCoins,            // …then slot-rolls to this final value after landing
+    weeklyRank: getWeeklyRank(twitchId),    // post-roll weekly rank → money-badge "#N" + frame colour
     newLaps,
     newDice,
     dailyDice: newDaily,
@@ -556,6 +775,8 @@ async function processRoll(
     booster,
     duel,
     house,
+    cafe,
+    cafeToll,
     gamble,
     jackpot,
     cardActivation,
@@ -563,6 +784,30 @@ async function processRoll(
 
   // Push fresh leaderboard after every roll
   broadcast({ type: 'leaderboard', ...lbPayload() });
+
+  // ── Human-readable event log (dashboard activity feed) ──────────────────────
+  const landed = BOARD[newPos];
+  const net = newCoins - viewer.coins;
+  const bits: string[] = [`🎲${dice} → ${landed.label || landed.type} (#${newPos})`];
+  if (escapeInfo) bits.unshift(escapeInfo.escapeDie >= 4 ? '🔓 jail-break' : '⛓️ jailed');
+  if (passedStart) bits.push(newPos === 0 ? `🎯 START +💰${salary}` : `🏁 +💰${salary}`);
+  if (effect.type === 'coin' || effect.type === 'bonus') bits.push(`+💰${effect.coins}`);
+  if ((effect.type === 'tax' || effect.type === 'tax-percent') && typeof effect.coins === 'number') bits.push(`💸${effect.coins}`);
+  if (cafeToll) bits.push(`☕ toll −💰${(cafeToll as any).amount} → ${(cafeToll as any).owner.displayName}`);
+  if (duel && !(duel as any).skipped) { const d = duel as any; bits.push(d.win ? `⚔️ beat ${d.opponent.displayName} (+💰${d.amount})` : `⚔️ vs ${d.opponent.displayName} (lost)`); }
+  if (house) { const h = house as any; bits.push(`🏠 ${h.action}${h.amount ? ' 💰' + h.amount : ''}`); }
+  if (cafe) { const c = cafe as any; bits.push(`☕ ${c.action}${c.dice ? ' (🎲×' + c.dice + ')' : ''}`); }
+  if (gamble) { const g = gamble as any; bits.push(`🎰 ${g.amount >= 0 ? '+' : ''}💰${g.amount}`); }
+  if (jackpot) bits.push(`💰 JACKPOT +${(jackpot as any).amount}`);
+  if (booster) bits.push(`🎴 ${(booster as any).cards.length} card(s)`);
+  if (cardActivation) bits.push(`${(cardActivation as any).icon || '✨'} ${(cardActivation as any).effectLabel}`);
+  bits.push(`= 💰${newWeeklyCoins} (#${getWeeklyRank(twitchId)})`);
+  recordEvent({
+    twitchId, displayName: viewer.display_name,
+    type: escapeInfo ? 'jail' : (cafe ? 'cafe' : house ? 'house' : duel ? 'duel' : jackpot ? 'jackpot' : 'roll'),
+    summary: bits.join('  ·  '),
+    detail: { dice, fromTile, toTile: newPos, net, salary, newCoins, newWeeklyCoins },
+  });
 }
 
 // ── Fastify setup ────────────────────────────────────────────────────────────
@@ -591,7 +836,18 @@ app.register(async (instance: FastifyInstance) => {
 
 // OAuth routes
 app.get('/auth/login', async (_req: any, reply: any) => {
-  const { authUrl } = await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, processRoll, broadcastShowLeaderboard, handleResetCommand, broadcastInventory, broadcastCollection, broadcastDice);
+  const { authUrl } = await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, {
+    onRoll: processRoll,
+    onLeaderboard: broadcastShowLeaderboard,
+    onReset: handleResetCommand,
+    onInventory: broadcastInventory,
+    onCollection: broadcastCollection,
+    onDice: broadcastDice,
+    onMoney: broadcastMoney,
+    onHouses: broadcastHouses,
+    onMap: broadcastBoardMap,
+    onRules: broadcastRules,
+  });
   if (authUrl) return reply.redirect(authUrl);
   return { status: 'already authenticated' };
 });
@@ -599,7 +855,18 @@ app.get('/auth/login', async (_req: any, reply: any) => {
 app.get('/auth/callback', async (req: any, reply: any) => {
   const code = (req.query as any).code as string;
   await exchangeCode(CLIENT_ID, CLIENT_SECRET, code);
-  await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, processRoll, broadcastShowLeaderboard, handleResetCommand, broadcastInventory, broadcastCollection, broadcastDice);
+  await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, {
+    onRoll: processRoll,
+    onLeaderboard: broadcastShowLeaderboard,
+    onReset: handleResetCommand,
+    onInventory: broadcastInventory,
+    onCollection: broadcastCollection,
+    onDice: broadcastDice,
+    onMoney: broadcastMoney,
+    onHouses: broadcastHouses,
+    onMap: broadcastBoardMap,
+    onRules: broadcastRules,
+  });
   return reply.redirect('/?auth=success');
 });
 
@@ -646,13 +913,17 @@ app.get('/api/test/duel', async (req: any) => {
 
   // ?protect=1 → the rival's ⚔️ duel-protect card repels the attack (forces a loss).
   const protect = q.protect === '1' || q.protect === 'true';
-  // Force the outcome if ?win is given, else random dice
+  // Force the outcome if ?win is given, else random dice. ?win takes precedence over
+  // ?protect for the dice so `protect=1&win=0` exercises "defender wins on the dice,
+  // protect card stays dormant" (the card only engages when the attacker out-rolls).
   let attackerDie: number, defenderDie: number;
-  if (protect)               { attackerDie = 6; defenderDie = 2; } // would win, but repelled
-  else if (q.win === '1')    { attackerDie = 6; defenderDie = 2; }
+  if (q.win === '1')         { attackerDie = 6; defenderDie = 2; }
   else if (q.win === '0')    { attackerDie = 2; defenderDie = 5; }
+  else if (protect)          { attackerDie = 6; defenderDie = 2; } // would win, but repelled
   else { attackerDie = rollDice(); defenderDie = rollDice(); }
-  const win = !protect && attackerDie > defenderDie;
+  const attackerOutrolled = attackerDie > defenderDie;
+  const protectionEngaged = protect && attackerOutrolled;
+  const win = attackerOutrolled && !protect;
   let amount = win ? Math.floor(oppCoins * 0.25) : 0;
 
   // ?activate=<cardId> → a coin card boosts the steal (preview its activation).
@@ -670,11 +941,13 @@ app.get('/api/test/duel', async (req: any) => {
     type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
     dice, fromTile, toTile: target, passedStart: false, effect: resolveTileEffect(BOARD[target]),
     newCoins: viewer.coins + amount, newLaps: 0, newDice: viewer.daily_dice + viewer.watch_dice,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: Math.max(0, viewer.weekly_coins + amount),
+    weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null, cardActivation,
     duel: {
       opponent: { displayName: oppName, profileImage: oppImg }, attackerDie, defenderDie, win, amount,
-      defenderProtected: protect ? effectLabel('duel-protect') : null,
-      defenderCard: protect ? eventCard('duel-protect') : null,
+      defenderProtected: protectionEngaged ? effectLabel('duel-protect') : null,
+      defenderCard: protectionEngaged ? eventCard('duel-protect') : null,
     },
   });
   return { ok: true, opponent: oppName, attackerDie, defenderDie, win, amount };
@@ -703,10 +976,9 @@ app.get('/api/test/house', async (req: any) => {
     setHouseOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
     house = { action: 'build', tileId: target, owner: me };
   } else if (action === 'collect') {
+    // Owner landing on their own house now gets a FREE DIE (not coins).
     setHouseOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
-    let amount = HOUSE_OWNER_RENT;
-    if (actCard) { const res = applyCardEffects(amount, [actCard]); amount = res.coins; cardActivation = res.activated; }
-    house = { action: 'collect', tileId: target, amount, owner: me };
+    house = { action: 'collect', tileId: target, dice: PROPERTY_OWNER_DICE, owner: me };
   } else if (action === 'steal') {
     setHouseOwner(target, landlord.id, landlord.displayName, landlord.profileImage); // owned by someone else first
     setHouseOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? ''); // visitor seizes it
@@ -734,11 +1006,122 @@ app.get('/api/test/house', async (req: any) => {
   broadcast({
     type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
     dice, fromTile, toTile: target, passedStart: false, effect: resolveTileEffect(BOARD[target]),
-    newCoins: viewer.coins, newLaps: 0, newDice: viewer.daily_dice + viewer.watch_dice,
-    dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null, duel: null,
+    newCoins: viewer.coins, newLaps: 0,
+    newDice: viewer.daily_dice + viewer.watch_dice + (house.action === 'collect' ? PROPERTY_OWNER_DICE : 0),
+    weeklyCoinsBefore: viewer.weekly_coins,
+    weeklyCoins: Math.max(0, viewer.weekly_coins + (house.action === 'rent' ? -(house.amount || 0) : 0)),
+    weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
+    dailyDice: viewer.daily_dice + (house.action === 'collect' ? PROPERTY_OWNER_DICE : 0), watchDice: viewer.watch_dice, extraRoll: false, booster: null, duel: null,
     house, cardActivation,
   });
   return { ok: true, house };
+});
+
+// Test: preview a Cafe event. ?action=build|steal|toll|own (default build). build/steal/own
+// mutate real cafe ownership (so the board stays consistent); toll mutates real coins like a
+// real pass-by. ?amount= forces the toll; ?activate=<cardId> previews a loss card on the toll.
+app.get('/api/test/cafe', async (req: any) => {
+  const q = req.query as Record<string, string>;
+  const username = q.username ?? 'TestViewer';
+  const twitchId = q.twitchId ?? `test_${username.toLowerCase()}`;
+  const viewer = getOrCreateViewer(twitchId, username.toLowerCase(), username, q.profileImage ?? '');
+  const action = q.action ?? 'build';
+
+  const target = q.tile ? Number(q.tile) : BOARD.findIndex((t) => t.type === 'cafe');
+  if (target < 0 || BOARD[target]?.type !== 'cafe') return { ok: false, error: 'no cafe tile' };
+  const me = { displayName: viewer.display_name, profileImage: viewer.profile_image ?? '' };
+  const landlord = { displayName: 'CafeBot', profileImage: '', id: `test_cafebot` };
+
+  let cafe: any = null;
+  let cafeToll: any = null;
+  let newCoins = viewer.coins;
+  let newWeekly = viewer.weekly_coins;
+  let newDice = viewer.daily_dice + viewer.watch_dice + viewer.welcome_dice;
+
+  if (action === 'build') {
+    clearAllCafes();
+    setCafeOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
+    cafe = { action: 'build', tileId: target, owner: me };
+  } else if (action === 'own') {
+    setCafeOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
+    cafe = { action: 'own', tileId: target, dice: PROPERTY_OWNER_DICE, owner: me };
+    newDice += PROPERTY_OWNER_DICE; // preview the free-die count bump
+  } else if (action === 'steal' || action === 'protected') {
+    setCafeOwner(target, landlord.id, landlord.displayName, landlord.profileImage); // owned by someone else first
+    const owner = { displayName: landlord.displayName, profileImage: landlord.profileImage };
+    // ?protect=1 → owner has 🏡 (blocks a plain steal). ?card=1 → visitor has 🗝️ (overrides 🏡).
+    const ownerProtected = q.protect === '1' || q.protect === 'true' || action === 'protected';
+    const viaCard = q.card === '1' || q.card === 'true';
+    const steal = viaCard || !ownerProtected;
+    if (steal) {
+      setCafeOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? ''); // visitor seizes it
+      const overrode = viaCard && ownerProtected;
+      cafe = {
+        action: 'steal', tileId: target, oldOwner: owner, owner: me,
+        forcedBy: overrode ? effectLabel('house-steal') : null,
+        stealCard: overrode ? eventCard('house-steal') : null,
+        brokeCard: overrode ? eventCard('house-protect') : null,
+      };
+    } else {
+      cafe = {
+        action: 'protected', tileId: target, owner, visitor: me,
+        blockedBy: effectLabel('house-protect'), protectCard: eventCard('house-protect'),
+      };
+    }
+  } else {
+    // toll — a different player owns the cafe; the viewer "passes" it and pays.
+    setCafeOwner(target, landlord.id, landlord.displayName, landlord.profileImage);
+    const base = q.amount ? Number(q.amount)
+      : Math.min(CAFE_TOLL_CAP, Math.max(CAFE_TOLL_MIN, Math.floor(viewer.coins * CAFE_TOLL_PERCENT)));
+    // ?activate=<cardId> → preview a loss card softening the toll.
+    let cardActivation: any = null;
+    let paid = base;
+    if (q.activate && CARD_BY_ID[q.activate]) {
+      const res = applyCardEffects(-base, [q.activate]); paid = -res.coins; cardActivation = res.activated;
+    }
+    paid = Math.min(paid, Math.max(0, viewer.coins));
+    newCoins = Math.max(0, viewer.coins - paid);
+    newWeekly = Math.max(0, viewer.weekly_coins - paid);
+    if (paid > 0) adjustCoins(landlord.id, paid);
+    cafeToll = { tileId: target, owner: { displayName: landlord.displayName, profileImage: landlord.profileImage }, amount: paid, cardActivation };
+  }
+
+  // For build/steal/own land ON the cafe; for a toll, land two tiles past it (a "pass").
+  const toTile = action === 'toll' ? (target + 2) % BOARD.length : target;
+  const dice = action === 'toll' ? 3 : 2;
+  const fromTile = (toTile - dice + BOARD.length) % BOARD.length;
+  const landEffect = resolveTileEffect(BOARD[toTile]);
+  // For the toll preview, ALSO apply the landing tile's coin effect (so the badge reflects
+  // the toll AND the tile you land on — exactly like real play, where both are applied).
+  // ?landCard=<gainCardId> → the LANDING tile's gain card activates too — so you can preview
+  // a pass-by loss card AND a landing gain card firing back-to-back (the overlap case).
+  let landCardActivation: any = null;
+  if (action === 'toll' && typeof landEffect.coins === 'number' && landEffect.coins !== 0) {
+    let coins = landEffect.coins;
+    if (q.landCard && CARD_BY_ID[q.landCard]) {
+      const res = applyCardEffects(coins, [q.landCard]);
+      coins = res.coins; landCardActivation = res.activated;
+      landEffect.coins = coins; // the card shows the boosted amount; suppress the bottom number
+    }
+    newCoins = Math.max(0, newCoins + coins);
+    newWeekly = Math.max(0, newWeekly + coins);
+  }
+  if (action === 'toll') {
+    updateViewerState(twitchId, {
+      coins: newCoins, weekly_coins: newWeekly,
+      total_tiles: viewer.total_tiles, laps: viewer.laps, position: viewer.position,
+      daily_dice: viewer.daily_dice, watch_dice: viewer.watch_dice, welcome_dice: viewer.welcome_dice, skip_next: viewer.skip_next,
+    });
+  }
+  broadcast({
+    type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
+    dice, fromTile, toTile, passedStart: false, effect: landEffect,
+    newCoins, newLaps: 0, newDice,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: newWeekly, weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
+    dailyDice: viewer.daily_dice + (action === 'own' ? PROPERTY_OWNER_DICE : 0), watchDice: viewer.watch_dice, extraRoll: false,
+    booster: null, duel: null, house: null, cafe, cafeToll, gamble: null, jackpot: null, cardActivation: landCardActivation,
+  });
+  return { ok: true, cafe, cafeToll, landCardActivation };
 });
 
 // Test: preview a Gamble (force the gamble die with ?die=1..6). Mutates real coins
@@ -779,6 +1162,7 @@ app.get('/api/test/gamble', async (req: any) => {
     type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
     dice, fromTile, toTile: target, passedStart: false, effect: resolveTileEffect(BOARD[target]),
     newCoins, newLaps: 0, newDice: viewer.daily_dice + viewer.watch_dice,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: newWeekly, weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null, duel: null,
     house: null, gamble: { die: gambleDie, pct, amount, message }, cardActivation,
   });
@@ -817,6 +1201,7 @@ app.get('/api/test/jackpot', async (req: any) => {
     type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
     dice, fromTile, toTile: target, passedStart: false, effect: resolveTileEffect(BOARD[target]),
     newCoins, newLaps: 0, newDice: viewer.daily_dice + viewer.watch_dice,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: newWeekly, weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null, duel: null,
     house: null, gamble: null, jackpot: { amount }, cardActivation,
   });
@@ -842,13 +1227,21 @@ app.get('/api/test/jail', async (req: any) => {
   const move = escapeDie === 6 ? 6 : escaped ? 2 : 0;
   const fromTile = viewer.position;
   const adv = escaped ? advancePosition(fromTile, move) : { newPos: fromTile, passedStart: false, lapsGained: 0 };
+  // On a successful escape, carry the landed tile's base effect so the overlay resolves
+  // it (proves the A1 fix wiring; PvP tiles need their own payload, so they just show the
+  // base label here — live play exercises the full duel/house/etc. branch).
+  const effect = escaped ? resolveTileEffect(BOARD[adv.newPos]) : undefined;
   broadcast({
     type: 'jail-attempt', twitchId, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
     escapeDie, escaped, move, fromTile, toTile: adv.newPos, passedStart: adv.passedStart,
+    effect,
     newCoins: viewer.coins, newLaps: viewer.laps + adv.lapsGained,
+    weeklyCoinsBefore: viewer.weekly_coins,
+    weeklyCoins: Math.max(0, viewer.weekly_coins + (effect?.coins ?? 0)),
+    weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     newDice: viewer.daily_dice + viewer.watch_dice,
   });
-  return { ok: true, escapeDie, escaped, move };
+  return { ok: true, escapeDie, escaped, move, landedTile: escaped ? BOARD[adv.newPos]?.type : null };
 });
 
 // Test: trigger a roll that lands on a "Die +1" (roll-again) tile to preview the die drop
@@ -876,6 +1269,9 @@ app.get('/api/test/die', async (req: any) => {
     effect,
     newCoins: viewer?.coins ?? 0,
     newLaps: 0,
+    weeklyCoinsBefore: viewer?.weekly_coins ?? 0,
+    weeklyCoins: viewer?.weekly_coins ?? 0, // roll-again: no coin change, just show the badge
+    weeklyRank: q.rank ? Number(q.rank) : (viewer ? getWeeklyRank(twitchId) : 0),
     ...(viewer
       ? (() => { const pd = previewDiceAfterRoll(viewer, true); return { newDice: pd.total, dailyDice: pd.daily, watchDice: pd.watch }; })()
       : { newDice: 0, dailyDice: 0, watchDice: 0 }),
@@ -905,6 +1301,11 @@ app.get('/api/test/tile', async (req: any) => {
 
   const tile = BOARD[target];
   const effect = resolveTileEffect(tile);
+  // Percent-tax preview: compute the share of the viewer's coins (same as processRoll).
+  if (type === 'tax-percent') {
+    effect.coins = -Math.floor(viewer.coins * TAX_PERCENT_SHARE);
+    effect.message = `Border Tax — ${Math.round(TAX_PERCENT_SHARE * 100)}%! ${effect.coins} coins`;
+  }
   const fromTile = (target - dice + BOARD.length) % BOARD.length;
   const passedStart = type === 'start';
 
@@ -914,14 +1315,58 @@ app.get('/api/test/tile', async (req: any) => {
   }
 
   const pd = previewDiceAfterRoll(viewer, type === 'roll-again');
+  // Landing ON start (this preview) pays the bullseye bonus, same as processRoll.
+  let salary = passedStart ? salaryFor(viewer.laps) : 0;
+  if (effect.type === 'start') {
+    salary = Math.round(salary * (1 + START_LAND_BONUS));
+    effect.message = `🎯 BULLSEYE on START — +💰${salary} (incl. +${Math.round(START_LAND_BONUS * 100)}%)!`;
+  }
   broadcast({
     type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
-    dice, fromTile, toTile: target, passedStart, effect,
-    newCoins: viewer.coins, newLaps: viewer.laps + (passedStart ? 1 : 0),
+    dice, fromTile, toTile: target, passedStart, salary, effect,
+    newCoins: viewer.coins + salary, newLaps: viewer.laps + (passedStart ? 1 : 0),
+    weeklyCoinsBefore: viewer.weekly_coins, // so the money badge shows + slot-rolls in previews too
+    weeklyCoins: Math.max(0, viewer.weekly_coins + salary + (effect.coins ?? 0)),
+    weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId), // ?rank=N forces the frame for testing
+
     newDice: pd.total, dailyDice: pd.daily, watchDice: pd.watch,
     extraRoll: type === 'roll-again', booster, cardActivation: null,
   });
   return { ok: true, type, tileId: target };
+});
+
+// Test: PASS OVER start (don't land on it) and land a couple tiles in — so you can preview
+// the "stop on START, collect salary, then carry on to the landing tile" sequence. Lands on
+// tile 2 (a tax tile) so you see the salary go UP, then the landing effect change it again.
+app.get('/api/test/startpass', async (req: any) => {
+  const q = req.query as Record<string, string>;
+  const username = q.username ?? 'TestViewer';
+  const twitchId = q.twitchId ?? `test_${username.toLowerCase()}`;
+  const viewer = getOrCreateViewer(twitchId, username.toLowerCase(), username, q.profileImage ?? '');
+
+  const toTile = 2;                 // a tile a bit past START (tax -30)
+  const fromTile = 22;              // 22 → 23 → 0(START) → 1 → 2  (passes START, lands on 2)
+  const dice = (toTile - fromTile + BOARD.length) % BOARD.length; // 4
+  const salary = salaryFor(viewer.laps); // a PASS (not a bullseye landing) → no +50%
+  const effect = resolveTileEffect(BOARD[toTile]);
+  const landCoins = effect.coins ?? 0;
+  const newCoins = Math.max(0, viewer.coins + salary + landCoins);
+  const newWeekly = Math.max(0, viewer.weekly_coins + salary + landCoins);
+  updateViewerState(twitchId, {
+    coins: newCoins, weekly_coins: newWeekly,
+    total_tiles: viewer.total_tiles, laps: viewer.laps + 1, position: toTile,
+    daily_dice: viewer.daily_dice, watch_dice: viewer.watch_dice, welcome_dice: viewer.welcome_dice, skip_next: viewer.skip_next,
+  });
+  broadcast({
+    type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
+    dice, fromTile, toTile, passedStart: true, salary, effect,
+    newCoins, newLaps: viewer.laps + 1,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: newWeekly, weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
+    newDice: viewer.daily_dice + viewer.watch_dice, dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice,
+    extraRoll: false, booster: null, duel: null, house: null, cafe: null, cafeToll: null,
+    gamble: null, jackpot: null, cardActivation: null,
+  });
+  return { ok: true, salary, landed: toTile };
 });
 
 // Card catalogue (all cards + rarity meta)
@@ -966,6 +1411,9 @@ app.get('/api/test/booster', async (req: any) => {
     effect: resolveTileEffect(BOARD[target]),
     newCoins: viewer.coins,
     newLaps: 0,
+    weeklyCoinsBefore: viewer.weekly_coins, // booster preview: no coin change, just show the badge
+    weeklyCoins: viewer.weekly_coins,
+    weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     newDice: viewer.daily_dice + viewer.watch_dice,
     dailyDice: viewer.daily_dice,
     watchDice: viewer.watch_dice,
@@ -996,7 +1444,7 @@ app.get('/api/test/startpack', async (req: any) => {
   const twitchId = q.twitchId ?? `test_${username.toLowerCase()}`;
   const viewer = getOrCreateViewer(twitchId, username.toLowerCase(), username, q.profileImage ?? '');
   const startPack = openBooster(twitchId, {
-    size: q.count ? Math.max(1, Math.min(3, Number(q.count))) : rollWelcomeBoosterSize(),
+    size: q.count ? Math.max(1, Math.min(3, Number(q.count))) : rollBoosterSize(),
   });
   const toTile = 1;
   const dice = 2;
@@ -1005,6 +1453,9 @@ app.get('/api/test/startpack', async (req: any) => {
     type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
     dice, fromTile, toTile, passedStart: true, effect: resolveTileEffect(BOARD[toTile]),
     newCoins: viewer.coins + 100, newLaps: viewer.laps + 1,
+    weeklyCoinsBefore: viewer.weekly_coins,
+    weeklyCoins: Math.max(0, viewer.weekly_coins + 100 + (resolveTileEffect(BOARD[toTile]).coins ?? 0)),
+    weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     newDice: viewer.daily_dice + viewer.watch_dice + viewer.welcome_dice,
     dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, welcomeDice: viewer.welcome_dice,
     extraRoll: false, welcome: null, startPack, booster: null, duel: null, house: null, gamble: null, jackpot: null, cardActivation: null,
@@ -1036,6 +1487,8 @@ app.get('/api/test/activate', async (req: any) => {
     type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
     dice, fromTile, toTile: target, passedStart: false, effect,
     newCoins: viewer.coins, newLaps: 0, newDice: viewer.daily_dice + viewer.watch_dice,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: Math.max(0, viewer.weekly_coins + (effect.coins ?? 0)),
+    weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null,
     cardActivation: res.activated,
   });
@@ -1064,8 +1517,152 @@ app.get('/api/test/collection', async (req: any) => {
   return { ok: true };
 });
 
+// Test: !money/!rank popup
+app.get('/api/test/money', async (req: any) => {
+  const username = ((req.query as any).username as string) ?? 'TestViewer';
+  const twitchId = `test_${username.toLowerCase()}`;
+  getOrCreateViewer(twitchId, username.toLowerCase(), username, ((req.query as any).profileImage as string) ?? '');
+  broadcastMoney(twitchId);
+  return { ok: true };
+});
+
+// Test: !houses / !map / !rules popups
+app.get('/api/test/houses', async () => { broadcastHouses(); return { ok: true }; });
+app.get('/api/test/map', async (req: any) => {
+  const username = ((req.query as any).username as string) ?? 'TestViewer';
+  const twitchId = `test_${username.toLowerCase()}`;
+  getOrCreateViewer(twitchId, username.toLowerCase(), username, ''); // ensure exists so "you" highlights
+  broadcastBoardMap(twitchId);
+  return { ok: true };
+});
+app.get('/api/test/rules', async () => { broadcastRules(); return { ok: true }; });
+
 // State endpoint
 app.get('/api/state', async () => buildState());
+
+// ── Dashboard API: config (board/cards/tunables), players, history ───────────────
+
+// Which tunables are LIVE-editable vs need a restart (baked into SQL/cron at startup).
+const RESTART_TUNABLES = ['DAILY_DICE', 'WATCH_BONUS_INTERVAL_MINUTES', 'DICE_CAP', 'DAILY_GRANT_HOUR'];
+
+// Full editable config + the lists the editors need (card art, tile types, rarities).
+app.get('/api/config', async () => {
+  const cfg = getConfig();
+  let cardImages: string[] = [];
+  try {
+    const dir = path.join(__dirname, '..', '..', 'overlay', 'assets', 'cards');
+    cardImages = fs.readdirSync(dir).filter((f) => /\.(png|jpe?g|gif|webp|svg)$/i.test(f)).sort();
+  } catch { /* ignore */ }
+  return {
+    ok: true,
+    board: cfg.board,
+    cards: cfg.cards,
+    rarities: cfg.rarities,
+    tunables: cfg.tunables,
+    meta: {
+      tileTypes: ['start', 'coin', 'tax', 'tax-percent', 'bonus', 'skip', 'roll-again', 'gamble', 'booster', 'duel', 'house', 'cafe', 'jackpot'],
+      cardEffectKinds: ['gain-mult', 'gain-add', 'loss-mult', 'loss-negate', 'house-steal', 'house-protect', 'duel-protect'],
+      rarities: RARITIES,
+      restartTunables: RESTART_TUNABLES,
+      cardImages, // filenames in overlay/assets/cards (UI prefixes with assets/cards/)
+    },
+  };
+});
+
+// Replace the board (array of tiles). Applies live + persists + refreshes every overlay.
+app.put('/api/config/board', async (req: any, reply: any) => {
+  const tiles = (req.body && req.body.board) || req.body;
+  if (!Array.isArray(tiles) || !tiles.length) return reply.code(400).send({ ok: false, error: 'body must be a non-empty tiles array (or { board: [...] })' });
+  // Build oldTileId → newPosition from the incoming tiles' (pre-normalise) `id` — the editor
+  // preserves each tile's id through reorder, so this maps a tile's old index to its new one.
+  const remap = new Map<number, number>();
+  tiles.forEach((t: any, p: number) => { if (typeof t.id === 'number') remap.set(t.id, p); });
+  setBoard(tiles); // BOARD now = new tiles, id renumbered to index
+  // Ownership FOLLOWS the tile: re-key houses/cafes to the new positions, drop deleted, then
+  // prune any that no longer sit on a matching tile type (e.g. a house retyped to coin).
+  remapHouses(remap); remapCafes(remap);
+  const houseIds = new Set<number>(), cafeIds = new Set<number>();
+  BOARD.forEach((t, i) => { if (t.type === 'house') houseIds.add(i); else if (t.type === 'cafe') cafeIds.add(i); });
+  pruneOwnership(houseIds, cafeIds);
+  const moved = clampPositionsToBoard(BOARD.length); // wrap anyone now beyond the (possibly smaller) board
+  broadcast(buildState());
+  recordEvent({ type: 'admin', summary: `🛠️ Board updated (${tiles.length} tiles) via dashboard${moved ? `, ${moved} player(s) re-positioned` : ''}` });
+  return { ok: true, count: BOARD.length, repositioned: moved };
+});
+
+// Patch rarity pull odds ({ tier: weight } or { tier: {weight,label,color} }). Live + persisted.
+app.put('/api/config/rarities', async (req: any, reply: any) => {
+  const r = (req.body && req.body.rarities) || req.body;
+  if (!r || typeof r !== 'object') return reply.code(400).send({ ok: false, error: 'body must be { tier: weight } (or { rarities: {…} })' });
+  setRarities(r);
+  recordEvent({ type: 'admin', summary: `🛠️ Rarity odds updated via dashboard` });
+  return { ok: true, rarities: getConfig().rarities };
+});
+
+// Replace the card catalogue.
+app.put('/api/config/cards', async (req: any, reply: any) => {
+  const cards = (req.body && req.body.cards) || req.body;
+  if (!Array.isArray(cards) || !cards.length) return reply.code(400).send({ ok: false, error: 'body must be a non-empty cards array (or { cards: [...] })' });
+  // minimal validation
+  for (const c of cards) {
+    if (!c.id || !c.name || !c.effect || typeof c.rarity !== 'number') {
+      return reply.code(400).send({ ok: false, error: `each card needs id, name, rarity (number), effect; bad: ${JSON.stringify(c).slice(0, 80)}` });
+    }
+  }
+  setCards(cards);
+  broadcast(buildState());
+  recordEvent({ type: 'admin', summary: `🛠️ Cards updated (${cards.length} cards) via dashboard` });
+  return { ok: true, count: CARDS.length };
+});
+
+// Patch live tunables ({ KEY: number }). Unknown/restart-only keys are ignored with a note.
+app.put('/api/config/tunables', async (req: any, reply: any) => {
+  const t = req.body && typeof req.body === 'object' ? req.body : null;
+  if (!t) return reply.code(400).send({ ok: false, error: 'body must be an object of tunable: number' });
+  const clean: Record<string, number> = {};
+  for (const [k, v] of Object.entries(t)) {
+    if (RESTART_TUNABLES.includes(k)) continue; // not live-editable
+    const n = Number(v);
+    if (Number.isFinite(n)) clean[k] = n;
+  }
+  setTunables(clean);
+  recordEvent({ type: 'admin', summary: `🛠️ Tunables updated: ${Object.keys(clean).join(', ') || '(none)'}` });
+  return { ok: true, tunables: getConfig().tunables, ignored: Object.keys(t).filter((k) => RESTART_TUNABLES.includes(k)) };
+});
+
+// All players with their live stats (for the dashboard table), ranked by weekly coins.
+app.get('/api/players', async () => {
+  const players = getAllViewers()
+    .map((v) => ({
+      twitchId: v.twitch_id,
+      name: v.display_name,
+      profileImage: v.profile_image ?? '',
+      coins: v.coins,
+      weeklyCoins: v.weekly_coins,
+      lifetimeEarned: v.lifetime_earned,
+      dice: v.daily_dice + v.watch_dice + v.welcome_dice,
+      dailyDice: v.daily_dice, watchDice: v.watch_dice, welcomeDice: v.welcome_dice,
+      diceUsed: v.dice_used,
+      position: v.position,
+      laps: v.laps,
+      skipNext: !!v.skip_next,
+    }))
+    .sort((a, b) => b.weeklyCoins - a.weeklyCoins)
+    .map((p, i) => ({ rank: i + 1, ...p }));
+  return { ok: true, players, count: players.length };
+});
+
+// Human-readable activity log. ?limit= &type= &user= &afterId= (afterId = poll for new rows).
+app.get('/api/history', async (req: any) => {
+  const q = req.query as Record<string, string>;
+  const events = getRecentEvents({
+    limit: q.limit ? Number(q.limit) : 120,
+    type: q.type || undefined,
+    user: q.user || undefined,
+    afterId: q.afterId ? Number(q.afterId) : undefined,
+  });
+  return { ok: true, events };
+});
 
 // Leaderboard endpoint
 app.get('/api/leaderboard', async () => lbPayload());
@@ -1124,6 +1721,13 @@ app.get('/api/admin/clear-houses', async () => {
   return { ok: true };
 });
 
+// Clear all Cafe ownership — test helper
+app.get('/api/admin/clear-cafes', async () => {
+  clearAllCafes();
+  broadcast(buildState()); // refresh overlay so cafes show unowned again
+  return { ok: true };
+});
+
 // Grant a specific card to a viewer by username (test helper — for trying event cards)
 app.get('/api/admin/give-card', async (req: any) => {
   const q = req.query as Record<string, string>;
@@ -1176,7 +1780,18 @@ async function start(): Promise<void> {
   console.log(`   Test roll:            GET  http://localhost:${PORT}/api/roll?username=YourName\n`);
 
   if (CLIENT_ID && BROADCASTER_ID) {
-    const result = await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, processRoll, broadcastShowLeaderboard, handleResetCommand, broadcastInventory, broadcastCollection, broadcastDice);
+    const result = await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, {
+    onRoll: processRoll,
+    onLeaderboard: broadcastShowLeaderboard,
+    onReset: handleResetCommand,
+    onInventory: broadcastInventory,
+    onCollection: broadcastCollection,
+    onDice: broadcastDice,
+    onMoney: broadcastMoney,
+    onHouses: broadcastHouses,
+    onMap: broadcastBoardMap,
+    onRules: broadcastRules,
+  });
     if (!result.isReady) {
       console.log(`\n⚠️  Twitch not authorized yet.`);
       console.log(`   Visit http://localhost:${PORT}/auth/login to connect your Twitch account.\n`);

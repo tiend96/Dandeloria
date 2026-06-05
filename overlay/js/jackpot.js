@@ -13,14 +13,14 @@ function _coinRain(n, centerX, width) {
   const host = document.createElement('div');
   host.className = 'jackpot-rain';
   area.appendChild(host);
-  const rect = area.getBoundingClientRect();
+  const fallH = area.offsetHeight; // LOCAL height (host is inside the scaled panel)
   const left = centerX - width / 2;
   for (let i = 0; i < n; i++) {
     const c = document.createElement('div');
     c.className = 'jackpot-coin';
     c.textContent = Math.random() < 0.82 ? '🪙' : '💰';
     c.style.left = (left + Math.random() * width) + 'px';
-    c.style.setProperty('--fall', (rect.height + 40) + 'px'); // ends ~tile level (coins fade out by then)
+    c.style.setProperty('--fall', (fallH + 40) + 'px'); // ends ~tile level (coins fade out by then)
     c.style.setProperty('--rot', (((Math.random() * 2) - 1) * 420) + 'deg');
     c.style.fontSize = (24 + Math.random() * 16) + 'px';
     c.style.animationDuration = (1.1 + Math.random() * 0.9) + 's';
@@ -48,13 +48,14 @@ async function animateJackpot(jackpot, displayName, suppressText) {
   if (!token || !area) return;
   const ar = area.getBoundingClientRect();
   const tr = token.getBoundingClientRect();
+  const s  = (typeof panelScale === 'function') ? panelScale() : 1; // scaled delta → local
 
   // 1. Money bag drops in above the character.
   const bag = document.createElement('div');
   bag.className = 'jackpot-bag';
   bag.textContent = '💰';
-  bag.style.left = (tr.left - ar.left + tr.width / 2) + 'px';
-  bag.style.bottom = (ar.bottom - tr.top + 24) + 'px';
+  bag.style.left = ((tr.left - ar.left + tr.width / 2) / s) + 'px';
+  bag.style.bottom = ((ar.bottom - tr.top) / s + 24) + 'px';
   area.appendChild(bag);
   if (typeof playTileEffect === 'function') playTileEffect('jackpot');
   bag.animate([
@@ -78,9 +79,9 @@ async function animateJackpot(jackpot, displayName, suppressText) {
     { transform: 'translate(-50%,-14px) scale(2.4)', opacity: 0 },
   ], { duration: 360, easing: 'ease-out', fill: 'forwards' });
   // Rain over the character's column only (≈ a tile + a little spill), not the whole board.
-  const centerX = tr.left - ar.left + tr.width / 2;
+  const centerX = (tr.left - ar.left + tr.width / 2) / s;
   const tileEl = document.querySelector('.strip-tile.landing') || document.querySelector('.strip-tile');
-  const bandW = (tileEl ? tileEl.getBoundingClientRect().width : 180) + 60;
+  const bandW = (tileEl ? tileEl.getBoundingClientRect().width / s : 180) + 60;
   _coinRain(30, centerX, bandW);
   _jackpotSparkle(token, '#ffd24a', 34);
   setTimeout(() => bag.remove(), 400);

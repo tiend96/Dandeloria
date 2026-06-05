@@ -310,6 +310,8 @@ function playTileEffect(type) {
     case 'coin':       playCoin();      break;
     case 'bonus':      playBonus();     break;
     case 'tax':        playTax();       break;
+    case 'tax-percent':playTax();       break;
+    case 'cafe':       playBonus();     break;
     case 'skip':       playSkip();      break;
     case 'roll-again': playRollAgain(); break;
     case 'gamble':     playMystery();   break;

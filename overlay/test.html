@@ -64,7 +64,7 @@
 </head>
 <body>
 
-<h1>🎲 Board Game — Test Panel</h1>
+<h1>🎲 Board Game — Test Panel <a href="dashboard.html" style="font-size:14px;color:#6ea8ff;text-decoration:none">→ open full Dashboard (players · history · board/card editors)</a></h1>
 
 <div class="section">
   <h2>Trigger a Roll</h2>
@@ -82,13 +82,6 @@
   </div>
   <p class="hint">Skip plays the jail-bars animation; Die rolls onto a +1 Die tile for the username above.</p>
   <div class="row" style="margin-top:8px">
-    <button class="btn-red"   onclick="jail(2)">⛓️ Jail roll 1–3 (stay)</button>
-    <button class="btn-green" onclick="jail(5)">🔓 Jail roll 4–5 (move 2)</button>
-    <button class="btn-gold"  onclick="jail(6)">🎉 Jail roll 6 (move 6)</button>
-    <button class="btn-gray"  onclick="jail()">🎲 Jail roll (random)</button>
-  </div>
-  <p class="hint">Jail escape-roll: a jailed player throws a die — 1–3 stays (bars), 4–5 moves 2, 6 moves 6. (To trigger it naturally: land on a SKIP tile, then roll again.)</p>
-  <div class="row" style="margin-top:8px">
     <button class="btn-gold"  onclick="duel(1)">⚔️ Duel WIN (steal 25%)</button>
     <button class="btn-gray"  onclick="duel(0)">🛡️ Duel LOSE (defended)</button>
     <button class="btn-red"   onclick="duel()">⚔️ Duel (random)</button>
@@ -96,13 +89,29 @@
   <p class="hint">Duel: pulls a random rival from the weekly Top 10 (or a RivalBot if none yet), both roll — attacker must roll higher to steal 25% of the rival's coins.</p>
   <div class="row" style="margin-top:8px">
     <button class="btn-gold"   onclick="house('build')">🏗️ Build House (own it)</button>
-    <button class="btn-green"  onclick="house('collect')">🏠 Collect Rent (owner)</button>
+    <button class="btn-green"  onclick="house('collect')">🎲 Land on own House (Dice ×2)</button>
     <button class="btn-red"    onclick="house('rent')">💸 Pay Rent (visitor 1–5)</button>
     <button class="btn-purple" onclick="house('steal')">⚅ Steal House (roll 6)</button>
     <button class="btn-gold"   onclick="house('steal', true)">🗝️ Steal w/ Key (override 🏡)</button>
     <button class="btn-gray"   onclick="clearHouses()">🧹 Demolish all houses</button>
   </div>
-  <p class="hint">House Rent (4 tiles): first visitor builds + owns it; the owner collects flat rent; a different visitor rolls — 1–5 pays 15% of their own coins, a 6 steals the house. Build first, then try Collect / Rent / Steal. <strong>🗝️ Steal w/ Key</strong> seizes the house even when the owner is 🏡-protected (protection only stops a natural die-6) — fires the "guaranteed steal" toast.</p>
+  <p class="hint">House Rent (4 tiles): first visitor builds + owns it; a different visitor rolls — 1–5 pays 15% of their own coins, a 6 steals the house. <strong>Landing on YOUR OWN house now gives Dice ×2</strong> (a free-dice drop, not coins). Build first, then try the others. <strong>🗝️ Steal w/ Key</strong> seizes the house even when the owner is 🏡-protected.</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-gold"   onclick="cafe('build')">🏗️ Build Cafe (own it)</button>
+    <button class="btn-red"    onclick="cafe('toll')">💸 Buy Coffee (pass by)</button>
+    <button class="btn-purple" onclick="cafe('steal')">☕ Steal Cafe (land on it)</button>
+    <button class="btn-gold"   onclick="cafe('steal', null, null, null, true, true)">🗝️ Steal w/ Key (override 🏡)</button>
+    <button class="btn-green"  onclick="cafe('protected')">🏡 Protected (blocked)</button>
+    <button class="btn-green"  onclick="cafe('own')">🎲 Land on own Cafe (Dice ×2)</button>
+    <button class="btn-gray"   onclick="clearCafes()">🧹 Clear all cafes</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-red"    onclick="cafe('toll', null, 'test2')">💸 Toll + 🛡️ Halved</button>
+    <button class="btn-red"    onclick="cafe('toll', null, 'test3')">💸 Toll + 🧱 Loss Blocked</button>
+    <button class="btn-red"    onclick="cafe('toll', null, 'card7')">💸 Toll + 🧥 Loss −25%</button>
+    <button class="btn-gold"   onclick="cafe('toll', null, 'test2', 'test4')">🎴 Toll (Halved) → land + ×3 gain card</button>
+  </div>
+  <p class="hint">Cafe (1 tile): land on it to build + own (a storefront assembles like the house); when a <em>different</em> player's move PASSES OVER it they stop and buy a coffee — a 7% toll (min 💰5, cap 💰50) to the owner (loss cards apply!); landing on someone else's cafe TAKES it — unless the owner holds the 🏡 Horsewa Squatter card (<strong>🏡 Protected</strong> blocks the steal), which the 🗝️ "This is mine, peasant" card overrides (<strong>🗝️ Steal w/ Key</strong> → the 🏡 shatters); landing on YOUR OWN gives <strong>Dice ×2</strong>. Build first, then try the rest. Give the user coins first to see a bigger toll. The bottom row previews loss cards on the toll (Halved / Blocked / −25%), and the last one fires a <strong>loss card on the pass</strong> AND a <strong>×3 gain card on the landing bonus tile</strong> back-to-back (the card-overlap case).</p>
   <div class="row" style="margin-top:8px">
     <button class="btn-red"    onclick="gamble(1)">🎲 1 · −50%</button>
     <button class="btn-red"    onclick="gamble(2)">🎲 2 · −20%</button>
@@ -129,14 +138,22 @@
   <div class="row">
     <button class="btn-green"  onclick="tile('coin')">🪙 Coin (+)</button>
     <button class="btn-red"    onclick="tile('tax')">💸 Tax (−)</button>
+    <button class="btn-red"    onclick="tile('tax-percent')">💸 Tax −25% (of coins)</button>
     <button class="btn-gold"   onclick="tile('bonus')">⭐ Bonus</button>
     <button class="btn-purple" onclick="gamble()">❓ Gamble</button>
-    <button class="btn-gold"   onclick="tile('start')">🏁 START (salary)</button>
+    <button class="btn-gold"   onclick="tile('start')">🎯 Land ON START (+50% bonus)</button>
+    <button class="btn-green"  onclick="startpass()">🏁 Pass OVER START (stop + salary)</button>
     <button class="btn-blue"   onclick="tile('roll-again')">🎲 Die +1</button>
-    <button class="btn-purple" onclick="tile('skip')">⛓️ Skip tile</button>
     <button class="btn-blue"   onclick="tile('booster')">🎴 Booster</button>
   </div>
-  <p class="hint">Lands the username above on that tile so you can watch its animation + effect. (Skip <em>tile</em> shows the landing effect; the jail-bars animation is the "Trigger Skip Animation" button above.)</p>
+  <p class="hint">Lands the username above on that tile so you can watch its animation + effect. <strong>🎯 Land ON START</strong> pays the salary +50% bullseye bonus. <strong>🏁 Pass OVER START</strong> stops on START to collect salary (money up), then continues to the next tile (a −30 tax) and resolves it — so you see both moves.</p>
+  <div class="row" style="margin-top:8px">
+    <button class="btn-gold"   onclick="rankBadge(1)">🥇 Rank 1 frame (gold)</button>
+    <button class="btn-gray"   onclick="rankBadge(2)">🥈 Rank 2 frame (silver)</button>
+    <button class="btn-gold"   onclick="rankBadge(3)">🥉 Rank 3 frame (bronze)</button>
+    <button class="btn-blue"   onclick="rankBadge(5)">#5 Rank 5 frame (white)</button>
+  </div>
+  <p class="hint">Money-badge <strong>rank frames</strong>: lands on a coin tile with the weekly rank FORCED, so you can see the gold / shimmery-silver / bronze / plain-white label frames. (Every <code>/api/test/...</code> preview and real roll now shows <strong>#rank 🪙 coins</strong> — any preview also accepts <code>?rank=N</code>.)</p>
 </div>
 
 <hr>
@@ -268,6 +285,20 @@
 <hr>
 
 <div class="section">
+  <h2>Info Popups (chat commands)</h2>
+  <div class="row">
+    <button class="btn-gold"   onclick="showMoney()">💰 !money / !rank</button>
+    <button class="btn-green"  onclick="showHouses()">🏠 !houses</button>
+    <button class="btn-blue"   onclick="showMap()">🗺️ !map</button>
+    <button class="btn-purple" onclick="showRules()">📜 !rules</button>
+    <button class="btn-gray"   onclick="showDice()">🎲 !dice</button>
+  </div>
+  <p class="hint">The overlay info popups for the chat commands. <strong>!money/!rank</strong> shows the username-above's weekly rank + current this-week money (🪙) + all-time earned; <strong>!houses</strong> lists who owns each house (build one first to see an owner); <strong>!map</strong> draws the whole board; <strong>!rules</strong> shows the per-tile guide (icon + what each tile does); <strong>!dice</strong> shows dice with cap + minutes-to-next-die. <strong>!dice</strong> + <strong>!money/!rank</strong> now stack down the TOP-LEFT (several at once, auto-fit to screen height, the rest queue) — fire them a few times to see them stack.</p>
+</div>
+
+<hr>
+
+<div class="section">
   <h2>Sound Preview</h2>
   <div class="row">
 <button class="btn-gray" onclick="playJump()">⬆️ Jump</button>
@@ -327,10 +358,12 @@
   function tile(type) {
     api(`/api/test/tile?type=${encodeURIComponent(type)}&username=${encodeURIComponent(currentUser())}`);
   }
-
-  function jail(die) {
-    const d = die ? `&die=${die}` : '';
-    api(`/api/test/jail?username=${encodeURIComponent(currentUser())}${d}`);
+  function startpass() {
+    api(`/api/test/startpass?username=${encodeURIComponent(currentUser())}`);
+  }
+  function rankBadge(rank) {
+    // Lands on a coin tile with the weekly rank FORCED, to preview the money-badge frame colour.
+    api(`/api/test/tile?type=coin&rank=${rank}&username=${encodeURIComponent(currentUser())}`);
   }
 
   function duel(win, opts) {
@@ -365,6 +398,19 @@
 
   function clearHouses() {
     api('/api/admin/clear-houses');
+  }
+
+  function cafe(action, amount, activate, landCard, card, protect) {
+    let qs = `&action=${action}`;
+    if (amount) qs += `&amount=${amount}`;
+    if (activate) qs += `&activate=${activate}`;
+    if (landCard) qs += `&landCard=${landCard}`;
+    if (card) qs += '&card=1';        // visitor has the 🗝️ key (override)
+    if (protect) qs += '&protect=1';  // owner has the 🏡 protect card
+    api(`/api/test/cafe?username=${encodeURIComponent(currentUser())}${qs}`);
+  }
+  function clearCafes() {
+    api('/api/admin/clear-cafes');
   }
 
   function spamRolls(count) {
@@ -431,6 +477,12 @@
   function showCol() { api(`/api/test/collection?username=${encodeURIComponent(currentUser())}`); }
   function showDice() { api(`/api/test/dice?username=${encodeURIComponent(currentUser())}`); }
   function clearCards() { api(`/api/admin/clear-cards?username=${encodeURIComponent(currentUser())}`); }
+
+  // Info popups (chat commands)
+  function showMoney()  { api(`/api/test/money?username=${encodeURIComponent(currentUser())}`); }
+  function showHouses() { api('/api/test/houses'); }
+  function showMap()    { api(`/api/test/map?username=${encodeURIComponent(currentUser())}`); }
+  function showRules()  { api('/api/test/rules'); }
 
   function setVol(v) {
     document.getElementById('vol-label').textContent = Math.round(v * 100) + '%';

@@ -110,6 +110,10 @@ function processToasts() {
   }, duration);
 }
 
-function showNoDice(displayName) {
-  showToast(`❌ ${displayName} — no dice left today! Come back tomorrow.`);
+function showNoDice(displayName, minutesToNextWatch) {
+  // Mirror the !dice popup's wording: tell them how to earn one rather than "come back tomorrow".
+  const tail = (minutesToNextWatch == null)
+    ? 'keep watching to earn more!'
+    : `keep watching ~${minutesToNextWatch} min to earn one more.`;
+  showToast(`❌ ${displayName} — no dice left! ${tail}`);
 }

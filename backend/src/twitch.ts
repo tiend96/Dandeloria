@@ -10,19 +10,31 @@ export function getApiClient(): ApiClient | null {
   return apiClient;
 }
 
+export interface TwitchHandlers {
+  onRoll: (twitchId: string, username: string, displayName: string, profileImage: string) => Promise<void>;
+  onLeaderboard?: () => void;
+  onReset?: (username: string) => void;
+  onInventory?: (twitchId: string) => void;
+  onCollection?: (twitchId: string) => void;
+  onDice?: (twitchId: string) => void;
+  onMoney?: (twitchId: string) => void;
+  onHouses?: () => void;
+  onMap?: (twitchId: string) => void;
+  onRules?: () => void;
+}
+
 export async function setupTwitch(
   clientId: string,
   clientSecret: string,
   broadcasterId: string,
   rewardId: string | null,
   rewardTitle: string | null,
-  onRoll: (twitchId: string, username: string, displayName: string, profileImage: string) => Promise<void>,
-  onLeaderboard?: () => void,
-  onReset?: (username: string) => void,
-  onInventory?: (twitchId: string) => void,
-  onCollection?: (twitchId: string) => void,
-  onDice?: (twitchId: string) => void,
+  handlers: TwitchHandlers,
 ): Promise<{ authUrl: string; isReady: boolean }> {
+  const {
+    onRoll, onLeaderboard, onReset, onInventory, onCollection, onDice,
+    onMoney, onHouses, onMap, onRules,
+  } = handlers;
   const stored = getStoredTokens();
 
   if (!stored) {
@@ -113,6 +125,22 @@ export async function setupTwitch(
 
     if (text === '!dice' && onDice) {
       onDice(event.chatterId);
+    }
+
+    if ((text === '!money' || text === '!rank' || text === '!coins') && onMoney) {
+      onMoney(event.chatterId);
+    }
+
+    if ((text === '!houses' || text === '!house') && onHouses) {
+      onHouses();
+    }
+
+    if ((text === '!map' || text === '!board') && onMap) {
+      onMap(event.chatterId);
+    }
+
+    if ((text === '!rules' || text === '!help') && onRules) {
+      onRules();
     }
 
     // !reset <username> — broadcaster only

@@ -70,7 +70,7 @@ function renderCardFrame(card, opts = {}) {
 // Pulls 1–3 cards. The pack-rip is identical; then a bundle slides out (looks like one
 // card), each card flips through quickly, and finally they fan out and hold so the
 // viewer can read them. A single-card pull just holds the one card (no flip/fan).
-async function animateBoosterOpen(booster) {
+async function animateBoosterOpen(booster, owner) {
   // Normalize to an array of { card, rarity, count, isNew } (old single-card shape supported).
   let items = booster && booster.cards;
   if (!items && booster && booster.card) {
@@ -98,6 +98,20 @@ async function animateBoosterOpen(booster) {
   sparkEl.innerHTML = '';
   stage.style.setProperty('--rarity-color', topColor);
   pack.style.setProperty('--rarity-color', topColor);
+
+  // Owner badge — show whose pack this is (name in their deterministic colour).
+  const ownerEl = document.getElementById('booster-owner');
+  if (ownerEl) {
+    if (owner && owner.displayName) {
+      document.getElementById('booster-owner-avatar').src = owner.profileImage || 'assets/avatar-fallback.svg';
+      const nm = document.getElementById('booster-owner-name');
+      nm.textContent = `${owner.displayName}'s pack`;
+      if (typeof nameColor === 'function') nm.style.color = nameColor(owner.twitchId || owner.displayName);
+      ownerEl.classList.remove('hidden');
+    } else {
+      ownerEl.classList.add('hidden');
+    }
+  }
 
   // Show + pack drop-in → shake → burst → rip (UNCHANGED, silent)
   overlay.classList.remove('hidden');
@@ -178,6 +192,7 @@ async function animateBoosterOpen(booster) {
   await _csleep(480);
   overlay.classList.add('hidden');
   overlay.classList.remove('closing');
+  if (ownerEl) ownerEl.classList.add('hidden');
   revealEl.className = '';
   revealEl.innerHTML = '';
   sparkEl.innerHTML = '';
@@ -205,12 +220,14 @@ function nextFrameC() { return new Promise(r => requestAnimationFrame(() => requ
 // ── Card activation ───────────────────────────────────────────────────────────
 // The owned card pops small above the character, rises, then flies to the left
 // (leaderboard column) and grows big with the effect text + a sparkle burst.
+let _caSeq = 0; // bumped on each activation so an earlier one's finish never hides a later one
 async function animateCardActivation(act, amount) {
   const host   = document.getElementById('card-activation');
   if (!host || !act) return;
   const mover  = host.querySelector('.ca-mover');
   const center = host.querySelector('.ca-center');
   if (!mover || !center) return;
+  const myseq = ++_caSeq; // if another activation starts before this finishes, it "wins"
 
   center.innerHTML = '';
   host.style.setProperty('--rarity-color', act.color || '#9fb3c8');
@@ -273,8 +290,12 @@ async function animateCardActivation(act, amount) {
   }, 2050);
 
   await anim.finished.catch(() => {});
-  host.classList.add('hidden');
-  center.innerHTML = '';
+  // Only tear down if a newer activation hasn't taken over the shared host meanwhile
+  // (a cafe toll's card can still be fading when the landing tile's card fires in front).
+  if (_caSeq === myseq) {
+    host.classList.add('hidden');
+    center.innerHTML = '';
+  }
 }
 
 // ── Event-card activation (🗝️ steal / 🏡 protect / ⚔️ duel) ───────────────────

@@ -49,6 +49,8 @@ function buildTileStrip(fromTile, toTile) {
     if (tile.type === 'jackpot') label.classList.add('jackpot-label');
     // Booster tile shows a big 🎴 card icon.
     if (tile.type === 'booster') label.classList.add('booster-label');
+    // Cafe tile shows a big ☕ icon (until it's built/owned, when a storefront replaces it).
+    if (tile.type === 'cafe') label.classList.add('cafe-label');
 
     // Only the character's own tile (index 0) starts revealed; the 6 forward tiles
     // stay dimmed until hopped onto, so the roll length is hidden.
@@ -68,6 +70,11 @@ function buildTileStrip(fromTile, toTile) {
     if (tile.type === 'house' && typeof renderStripHouse === 'function') {
       renderStripHouse(wrap, el, tileId);
     }
+    // Cafe tiles draw the built storefront + owner badge behind the tile when owned
+    // (an ☕ on the tile when not yet owned). Persists across rolls via CAFES.
+    if (tile.type === 'cafe' && typeof renderStripCafe === 'function') {
+      renderStripCafe(wrap, el, tileId);
+    }
   });
 
   return tileIndices.length;
@@ -80,13 +87,16 @@ function getStripTilePositions() {
   const stripArea = document.getElementById('strip-area');
   const areaRect = stripArea.getBoundingClientRect();
   const tileEls = document.querySelectorAll('.strip-tile');
+  // Panel is CSS-scaled; convert scaled screen deltas back to the panel's local space so the
+  // token (positioned in local space) lands exactly on the tile.
+  const s = (areaRect.width / stripArea.offsetWidth) || 1;
 
   return Array.from(tileEls).map((el) => {
     const r = el.getBoundingClientRect();
     return {
-      centerX: r.left - areaRect.left + r.width / 2,
-      tileTop: r.top - areaRect.top,
-      tileHeight: r.height,
+      centerX: (r.left - areaRect.left + r.width / 2) / s,
+      tileTop: (r.top - areaRect.top) / s,
+      tileHeight: r.height / s,
     };
   });
 }

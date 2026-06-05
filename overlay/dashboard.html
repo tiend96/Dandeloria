@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Dandeloria — Dashboard</title>
+<style>
+  :root { --bg:#0e1018; --panel:#171a26; --panel2:#1f2433; --line:#2b3142; --ink:#e7ecf5; --mut:#9aa6bd; --acc:#6ea8ff; --good:#7ed492; --bad:#ff8f8f; --gold:#ffd24a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif; }
+  header { display:flex; align-items:center; gap:14px; padding:12px 18px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:10; }
+  header h1 { font-size:18px; margin:0; }
+  header .sub { color:var(--mut); font-size:12px; }
+  #toast { position:fixed; right:16px; bottom:16px; z-index:50; display:flex; flex-direction:column; gap:8px; }
+  .toast { background:var(--panel2); border:1px solid var(--line); border-left:4px solid var(--acc); padding:10px 14px; border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.4); max-width:360px; }
+  .toast.ok { border-left-color:var(--good); } .toast.err { border-left-color:var(--bad); }
+  nav { display:flex; gap:4px; padding:10px 14px 0; background:var(--panel); flex-wrap:wrap; }
+  nav button { background:transparent; color:var(--mut); border:none; border-bottom:3px solid transparent; padding:9px 14px; font-weight:700; cursor:pointer; font-size:14px; border-radius:6px 6px 0 0; }
+  nav button.active { color:var(--ink); border-bottom-color:var(--acc); background:var(--panel2); }
+  main { padding:18px; }
+  .tab { display:none; } .tab.active { display:block; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .spacer { flex:1; }
+  button.btn { background:var(--acc); color:#08101e; border:none; border-radius:8px; padding:8px 14px; font-weight:800; cursor:pointer; }
+  button.btn.ghost { background:transparent; color:var(--ink); border:1px solid var(--line); }
+  button.btn.good { background:var(--good); } button.btn.bad { background:var(--bad); }
+  button.btn.sm { padding:4px 9px; font-size:12px; }
+  input, select { background:var(--panel2); color:var(--ink); border:1px solid var(--line); border-radius:7px; padding:6px 8px; font:inherit; }
+  input[type=color] { padding:2px; width:42px; height:32px; }
+  input[type=number] { width:88px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.4px; cursor:pointer; user-select:none; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  tr:hover td { background:rgba(255,255,255,.025); }
+  .avatar { width:26px; height:26px; border-radius:50%; object-fit:cover; vertical-align:middle; margin-right:7px; background:#333; }
+  .rank-1 { color:var(--gold); font-weight:900; } .rank-2 { color:#cdd9e6; font-weight:800; } .rank-3 { color:#e2995a; font-weight:800; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; font-weight:800; background:var(--panel2); border:1px solid var(--line); }
+  .mut { color:var(--mut); } .ok { color:var(--good); } .bad { color:var(--bad); }
+  /* history */
+  #log { max-height:70vh; overflow:auto; font-size:13.5px; }
+  .ev { display:flex; gap:10px; padding:7px 10px; border-bottom:1px solid var(--line); align-items:baseline; }
+  .ev .t { color:var(--mut); font-variant-numeric:tabular-nums; flex-shrink:0; font-size:12px; }
+  .ev .who { color:var(--acc); font-weight:800; min-width:120px; flex-shrink:0; }
+  .ev .badge { flex-shrink:0; }
+  .ev.type-admin { background:rgba(255,210,74,.06); }
+  .ev.type-jackpot { background:rgba(255,210,74,.08); }
+  /* board editor */
+  /* board ring preview */
+  #board-ring { display:grid; gap:4px; width:100%; max-width:660px; margin:4px auto 2px; }
+  .br-tile { border-radius:6px; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#16181f; font-weight:900; min-height:0; overflow:hidden; box-shadow:0 1px 3px rgba(0,0,0,.3); }
+  .br-tile .br-emoji { font-size:16px; line-height:1; }
+  .br-tile .br-num { font-size:9px; opacity:.65; line-height:1; }
+  .br-center { display:flex; align-items:center; justify-content:center; color:var(--mut); font-weight:800; font-size:13px; text-align:center; }
+  .tile-row { display:grid; grid-template-columns:26px 30px 132px 1fr auto auto; gap:8px; align-items:center; padding:6px; border-bottom:1px solid var(--line); border-top:2px solid transparent; }
+  .tile-row.dragging { opacity:.4; }
+  .tile-row.over { border-top-color:var(--acc); }
+  .tile-row .drag { cursor:grab; color:var(--mut); font-size:18px; text-align:center; user-select:none; }
+  .tile-row .drag:active { cursor:grabbing; }
+  .tile-row .idx { color:var(--mut); text-align:right; font-variant-numeric:tabular-nums; }
+  .tile-row .swatch { width:100%; height:30px; border-radius:6px; border:1px solid var(--line); display:flex; align-items:center; justify-content:center; font-weight:900; color:#16181f; }
+  /* cards editor */
+  .card-edit { display:grid; grid-template-columns:64px 1fr; gap:12px; padding:10px; border:1px solid var(--line); border-radius:10px; margin-bottom:10px; background:var(--panel2); }
+  .card-edit img { width:64px; height:90px; object-fit:cover; border-radius:6px; background:#222; border:1px solid var(--line); }
+  .card-edit .fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; }
+  .card-edit label { display:flex; flex-direction:column; gap:3px; font-size:11px; color:var(--mut); }
+  .grid-tun { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:10px; }
+  .tun label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:var(--mut); }
+  iframe { width:100%; height:78vh; border:1px solid var(--line); border-radius:10px; background:#0b0d14; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  .hint { color:var(--mut); font-size:12px; margin:6px 0 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎲 Dandeloria</h1>
+  <span class="sub" id="hdr-sub">dashboard</span>
+  <div class="spacer"></div>
+  <span class="sub"><a href="/" target="_blank" style="color:var(--acc)">open overlay ↗</a></span>
+</header>
+<nav>
+  <button data-tab="players" class="active">👥 Players</button>
+  <button data-tab="history">📜 History</button>
+  <button data-tab="board">🗺️ Board</button>
+  <button data-tab="cards">🎴 Cards</button>
+  <button data-tab="tunables">⚙️ Tunables</button>
+  <button data-tab="controls">🎮 Test controls</button>
+</nav>
+<main>
+  <!-- PLAYERS -->
+  <section class="tab active" id="tab-players">
+    <div class="card">
+      <div class="row">
+        <h2>Players <span class="mut" id="players-count"></span></h2>
+        <div class="spacer"></div>
+        <input id="players-search" placeholder="filter by name…" />
+        <label class="mut"><input type="checkbox" id="players-auto" checked /> auto-refresh</label>
+        <button class="btn ghost sm" onclick="loadPlayers()">↻</button>
+      </div>
+      <div style="overflow:auto"><table id="players-table"></table></div>
+    </div>
+  </section>
+
+  <!-- HISTORY -->
+  <section class="tab" id="tab-history">
+    <div class="card">
+      <div class="row">
+        <h2>Activity log</h2>
+        <div class="spacer"></div>
+        <select id="hist-type">
+          <option value="">all types</option>
+          <option>roll</option><option>cafe</option><option>house</option><option>duel</option>
+          <option>jackpot</option><option>jail</option><option>admin</option>
+        </select>
+        <input id="hist-user" placeholder="filter by player…" />
+        <label class="mut"><input type="checkbox" id="hist-auto" checked /> live</label>
+        <button class="btn ghost sm" onclick="loadHistory(true)">↻</button>
+      </div>
+      <p class="hint">Newest first. Each line is the readable outcome of a roll/event (the raw JSON is in the detail, click a row to expand).</p>
+      <div id="log"></div>
+    </div>
+  </section>
+
+  <!-- BOARD -->
+  <section class="tab" id="tab-board">
+    <div class="card">
+      <div class="row"><h2>Board preview (ring)</h2><span class="hint">Same loop the <code>!map</code> draws — updates live as you edit/reorder below.</span></div>
+      <div id="board-ring"></div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <h2>Board editor <span class="mut" id="board-count"></span></h2>
+        <div class="spacer"></div>
+        <span class="mut">Create tile:</span>
+        <select id="new-tile-type"></select>
+        <button class="btn sm" onclick="addTileOfType()">＋ Add</button>
+        <button class="btn ghost sm" onclick="loadBoard()">↻ reload</button>
+        <button class="btn good" onclick="saveBoard()">💾 Save board (applies live)</button>
+      </div>
+      <p class="hint"><b>Drag</b> the ⠿ handle to reorder · ✖ delete · ＋ inserts a tile (of the "Create tile" type) after that row. Type/label/color/coins editable. Tile <b>id</b> is auto-set to its position. Changing this <b>live-updates the overlay + the !map</b> — edit between rounds. <b>coins</b> is used by coin/tax/bonus (negative = tax).</p>
+      <div id="board-list"></div>
+    </div>
+  </section>
+
+  <!-- CARDS -->
+  <section class="tab" id="tab-cards">
+    <div class="card">
+      <div class="row">
+        <h2>Rarity pull odds</h2>
+        <div class="spacer"></div>
+        <button class="btn ghost sm" onclick="loadCards()">↻ reload</button>
+        <button class="btn good" onclick="saveRarities()">💾 Save odds (applies live)</button>
+      </div>
+      <p class="hint">Relative pull <b>weight</b> per star tier — the live <b>%</b> (renormalised over tiers that have ≥1 card) updates as you type. A booster picks a tier by these odds, then a uniform card within it.</p>
+      <div id="rarity-list" class="grid-tun"></div>
+    </div>
+    <div class="card">
+      <div class="row">
+        <h2>Cards editor <span class="mut" id="cards-count"></span></h2>
+        <div class="spacer"></div>
+        <button class="btn ghost sm" onclick="loadCards()">↻ reload</button>
+        <button class="btn good" onclick="saveCards()">💾 Save cards (applies live)</button>
+      </div>
+      <p class="hint">Edit name, art (pick a file from <code>assets/cards/</code>), rarity (1–5) and the passive effect. Drop new PNGs into <code>overlay/assets/cards/</code> and they appear in the dropdown. <b>id</b> must be unique.</p>
+      <div id="cards-list"></div>
+      <button class="btn ghost sm" style="margin-top:10px" onclick="addCard()">＋ Add card</button>
+    </div>
+  </section>
+
+  <!-- TUNABLES -->
+  <section class="tab" id="tab-tunables">
+    <div class="card">
+      <div class="row">
+        <h2>Tunables</h2>
+        <div class="spacer"></div>
+        <button class="btn ghost sm" onclick="loadTunables()">↻ reload</button>
+        <button class="btn good" onclick="saveTunables()">💾 Save tunables</button>
+      </div>
+      <p class="hint">Live-editable game knobs (apply immediately + persist). A few core ones (dice cap, daily grant, watch interval) are baked in at startup — shown read-only; change them in <code>game.ts</code> + restart.</p>
+      <div class="grid-tun" id="tun-list"></div>
+      <div id="tun-restart" style="margin-top:14px"></div>
+    </div>
+  </section>
+
+  <!-- TEST CONTROLS (existing test.html embedded) -->
+  <section class="tab" id="tab-controls">
+    <div class="card">
+      <div class="row"><h2>Test controls</h2><span class="hint">All the existing /api/test buttons (rolls, tiles, cafe/house, cards, popups…).</span></div>
+      <iframe src="test.html" title="test controls"></iframe>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+async function api(method, url, body) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const r = await fetch(url, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.ok === false) throw new Error(j.error || `${r.status} ${url}`);
+  return j;
+}
+function toast(msg, kind) {
+  const el = document.createElement('div'); el.className = 'toast ' + (kind || '');
+  el.textContent = msg; $('#toast').appendChild(el);
+  setTimeout(() => el.remove(), 3500);
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
+
+// ── Tabs ──
+let activeTab = 'players';
+document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
+  activeTab = b.dataset.tab;
+  document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('active', x === b));
+  document.querySelectorAll('.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
+  if (activeTab === 'players') loadPlayers();
+  if (activeTab === 'history') loadHistory(true);
+  if (activeTab === 'board') loadBoard();
+  if (activeTab === 'cards') loadCards();
+  if (activeTab === 'tunables') loadTunables();
+});
+
+// ── Players ──
+let playersSort = { key: 'rank', dir: 1 };
+const PLAYER_COLS = [
+  ['rank','#'], ['name','Player'], ['weeklyCoins','This week'], ['coins','Coins'],
+  ['lifetimeEarned','All-time'], ['dice','Dice'], ['position','Tile'], ['laps','Laps'], ['diceUsed','Rolls'],
+];
+async function loadPlayers() {
+  try {
+    const { players } = await api('GET', '/api/players');
+    window._players = players;
+    renderPlayers();
+    $('#players-count').textContent = `(${players.length})`;
+  } catch (e) { /* server maybe down */ }
+}
+function renderPlayers() {
+  let rows = (window._players || []).slice();
+  const q = $('#players-search').value.trim().toLowerCase();
+  if (q) rows = rows.filter((p) => p.name.toLowerCase().includes(q));
+  const { key, dir } = playersSort;
+  rows.sort((a, b) => (typeof a[key] === 'string' ? a[key].localeCompare(b[key]) : a[key] - b[key]) * dir);
+  const head = '<tr>' + PLAYER_COLS.map(([k, l]) => `<th class="${k==='name'?'':'num'}" onclick="sortPlayers('${k}')">${l}${playersSort.key===k?(dir>0?' ▲':' ▼'):''}</th>`).join('') + '</tr>';
+  const body = rows.map((p) => {
+    const rc = p.rank <= 3 ? `rank-${p.rank}` : '';
+    return `<tr>
+      <td class="num ${rc}">${p.rank}</td>
+      <td><img class="avatar" src="${esc(p.profileImage) || 'assets/avatar-fallback.svg'}" onerror="this.src='assets/avatar-fallback.svg'">${esc(p.name)}${p.skipNext?' <span class="pill bad">jailed</span>':''}</td>
+      <td class="num">🪙 ${p.weeklyCoins}</td>
+      <td class="num">${p.coins}</td>
+      <td class="num mut">${p.lifetimeEarned}</td>
+      <td class="num">🎲 ${p.dice} <span class="mut">(${p.dailyDice}/${p.watchDice}/${p.welcomeDice})</span></td>
+      <td class="num">#${p.position}</td>
+      <td class="num">${p.laps}</td>
+      <td class="num mut">${p.diceUsed}</td>
+    </tr>`;
+  }).join('');
+  $('#players-table').innerHTML = head + body;
+}
+function sortPlayers(k) { playersSort = { key: k, dir: playersSort.key === k ? -playersSort.dir : (k === 'name' ? 1 : -1) }; renderPlayers(); }
+$('#players-search').oninput = renderPlayers;
+
+// ── History ──
+let lastEventId = 0;
+async function loadHistory(reset) {
+  try {
+    if (reset) { lastEventId = 0; $('#log').innerHTML = ''; }
+    const type = $('#hist-type').value, user = $('#hist-user').value.trim();
+    const qs = new URLSearchParams({ limit: '150' });
+    if (type) qs.set('type', type);
+    if (user) qs.set('user', user);
+    if (lastEventId && !type && !user) qs.set('afterId', String(lastEventId));
+    const { events } = await api('GET', '/api/history?' + qs);
+    if (!events.length && lastEventId) return; // nothing new on a poll
+    if (lastEventId && !type && !user) { // prepend just the new ones
+      events.reverse().forEach((e) => prependEvent(e));
+    } else { // full refresh
+      $('#log').innerHTML = events.map(eventHtml).join('');
+    }
+    if (events.length) lastEventId = Math.max(lastEventId, ...events.map((e) => e.id));
+  } catch (e) {}
+}
+function eventHtml(e) {
+  const time = (e.ts || '').replace('T', ' ').replace('Z', '').slice(5, 19);
+  return `<div class="ev type-${esc(e.type)}" title="${esc(e.detail || '')}">
+    <span class="t">${time}</span>
+    <span class="badge pill">${esc(e.type)}</span>
+    <span class="who">${esc(e.display_name || '—')}</span>
+    <span class="sum">${esc(e.summary)}</span></div>`;
+}
+function prependEvent(e) { $('#log').insertAdjacentHTML('afterbegin', eventHtml(e)); }
+$('#hist-type').onchange = () => loadHistory(true);
+$('#hist-user').oninput = () => { clearTimeout(window._hu); window._hu = setTimeout(() => loadHistory(true), 350); };
+
+// ── Board editor ──
+let boardDraft = [], boardMeta = {}, boardDragInit = false, dragIdx = null;
+// Sensible defaults per tile type (so "Create tile" makes a real tile, not a blank coin).
+const TILE_DEFAULTS = {
+  start: { label: 'START', color: '#EDE2C4', shadowColor: '#CFC094', salary: 100 },
+  coin: { label: '+50', color: '#BFE6DC', shadowColor: '#8FC8BB', coins: 50 },
+  tax: { label: '-30', color: '#E6C5D5', shadowColor: '#BE93A7', coins: -30 },
+  'tax-percent': { label: '-25%', color: '#DDA9C0', shadowColor: '#B0809A' },
+  bonus: { label: '+150', color: '#A6DCF0', shadowColor: '#74B4D2', coins: 150 },
+  'roll-again': { label: '🎲 +1', color: '#ABD7E8', shadowColor: '#7AADC4' },
+  gamble: { label: '?', color: '#D4C5F0', shadowColor: '#AB92D6' },
+  booster: { label: '🎴', color: '#CDE7FF', shadowColor: '#9BC4E8' },
+  duel: { label: '⚔️', color: '#E3ABC0', shadowColor: '#BF839A' },
+  house: { label: '🏠', color: '#C4CDEE', shadowColor: '#959FD4' },
+  cafe: { label: '☕', color: '#E8D8B0', shadowColor: '#C2A86E' },
+  jackpot: { label: '💰', color: '#F0D88C', shadowColor: '#D2B85E' },
+  skip: { label: 'SKIP', color: '#BEC8D8', shadowColor: '#929EB2' },
+};
+function newTile(type) { return { type, ...(TILE_DEFAULTS[type] || TILE_DEFAULTS.coin) }; }
+// Mirror of the overlay's tile emoji + ring layout, so the preview matches the !map exactly.
+const DASH_EMOJI = { start:'🏁', coin:'🪙', tax:'💸', 'tax-percent':'🩷', bonus:'🎁', 'roll-again':'🎲', booster:'🎴', duel:'⚔️', house:'🏠', cafe:'☕', gamble:'❓', jackpot:'💰', skip:'⛔' };
+function ringLayout(n) {
+  if (n < 4) return { cols: Math.max(1, n), rows: 1, cells: Array.from({ length: n }, (_, i) => ({ r: 1, c: i + 1 })), center: null, gap: 0 };
+  const cols = n <= 28 ? 4 : n <= 44 ? 5 : 6;
+  const rows = Math.max(3, Math.ceil((n - 2 * cols + 4) / 2));
+  const order = [];
+  for (let c = 1; c <= cols; c++) order.push({ r: 1, c });
+  for (let r = 2; r <= rows; r++) order.push({ r, c: cols });
+  for (let c = cols - 1; c >= 1; c--) order.push({ r: rows, c });
+  for (let r = rows - 1; r >= 2; r--) order.push({ r, c: 1 });
+  return { cols, rows, cells: order.slice(0, n), center: (rows >= 3 && cols >= 3) ? { rowEnd: rows, colEnd: cols } : null, gap: order.length - n };
+}
+function renderBoardRing() {
+  const el = $('#board-ring'); const n = boardDraft.length; const L = ringLayout(n);
+  el.style.gridTemplateColumns = `repeat(${L.cols}, 1fr)`;
+  el.style.gridTemplateRows = `repeat(${L.rows}, 36px)`;
+  let html = boardDraft.map((t, i) => {
+    const p = L.cells[i]; if (!p) return '';
+    return `<div class="br-tile" style="grid-row:${p.r};grid-column:${p.c};background:${esc(t.color || '#ccc')}" title="#${i} ${esc(t.type)} ${esc(t.label || '')}">
+      <span class="br-emoji">${DASH_EMOJI[t.type] || '⬜'}</span><span class="br-num">${i}</span></div>`;
+  }).join('');
+  if (L.center) html += `<div class="br-center" style="grid-row:2 / ${L.center.rowEnd};grid-column:2 / ${L.center.colEnd}">🎲<br>${n} tiles${L.gap ? ` · ${L.gap} gap` : ''}</div>`;
+  el.innerHTML = html;
+}
+async function loadBoard() {
+  const cfg = await api('GET', '/api/config');
+  boardDraft = cfg.board.map((t) => ({ ...t }));
+  boardMeta = cfg.meta;
+  const sel = $('#new-tile-type');
+  if (!sel.options.length) sel.innerHTML = boardMeta.tileTypes.map((t) => `<option>${t}</option>`).join('');
+  initBoardDrag();
+  renderBoard();
+}
+function renderBoard() {
+  $('#board-count').textContent = `(${boardDraft.length} tiles)`;
+  const opts = (sel) => boardMeta.tileTypes.map((t) => `<option ${t===sel?'selected':''}>${t}</option>`).join('');
+  $('#board-list').innerHTML = boardDraft.map((t, i) => `
+    <div class="tile-row" data-i="${i}">
+      <div class="drag" draggable="true" title="drag to reorder">⠿</div>
+      <div class="idx">${i}</div>
+      <select onchange="boardSet(${i},'type',this.value)">${opts(t.type)}</select>
+      <input value="${esc(t.label)}" oninput="boardSet(${i},'label',this.value)" placeholder="label" />
+      <div class="row" style="gap:4px">
+        <input type="color" value="${esc(t.color||'#cccccc')}" oninput="boardSet(${i},'color',this.value)" title="tile color" />
+        <input type="color" value="${esc(t.shadowColor||'#999999')}" oninput="boardSet(${i},'shadowColor',this.value)" title="shadow" />
+        <input type="number" value="${t.coins ?? ''}" oninput="boardSet(${i},'coins',this.value)" placeholder="coins" style="width:70px" title="coins (coin/tax/bonus)" />
+        <div class="swatch" style="background:${esc(t.color||'#ccc')}">${esc(t.label||t.type)}</div>
+      </div>
+      <div class="row" style="gap:4px">
+        <button class="btn ghost sm" onclick="boardInsert(${i})" title="insert a Create-tile-type tile after this">＋</button>
+        <button class="btn bad sm" onclick="boardDelete(${i})">✖</button>
+      </div>
+    </div>`).join('');
+  renderBoardRing();
+}
+function boardSet(i, k, v) {
+  if (k === 'coins') { v = v === '' ? undefined : Number(v); if (v === undefined) delete boardDraft[i].coins; else boardDraft[i].coins = v; }
+  else boardDraft[i][k] = v;
+  if (k === 'color' || k === 'label' || k === 'type') renderBoard();
+}
+function boardDelete(i) { if (boardDraft.length <= 1) return toast('need at least 1 tile', 'err'); boardDraft.splice(i, 1); renderBoard(); }
+function boardInsert(i) { boardDraft.splice(i + 1, 0, newTile($('#new-tile-type').value || 'coin')); renderBoard(); }
+function addTileOfType() { boardDraft.push(newTile($('#new-tile-type').value || 'coin')); renderBoard(); }
+// Drag-and-drop reorder (delegated, attached once).
+function initBoardDrag() {
+  if (boardDragInit) return; boardDragInit = true;
+  const list = $('#board-list');
+  list.addEventListener('dragstart', (e) => { const h = e.target.closest('.drag'); if (!h) { e.preventDefault(); return; } const r = h.closest('.tile-row'); dragIdx = +r.dataset.i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(dragIdx)); r.classList.add('dragging'); });
+  list.addEventListener('dragend', () => { dragIdx = null; list.querySelectorAll('.tile-row').forEach((r) => r.classList.remove('dragging', 'over')); });
+  list.addEventListener('dragover', (e) => { e.preventDefault(); const r = e.target.closest('.tile-row'); if (!r) return; list.querySelectorAll('.tile-row.over').forEach((x) => x.classList.remove('over')); r.classList.add('over'); });
+  list.addEventListener('drop', (e) => {
+    e.preventDefault(); const r = e.target.closest('.tile-row'); if (!r || dragIdx == null) return;
+    const to = +r.dataset.i, from = dragIdx;
+    if (to === from) return;
+    const item = boardDraft.splice(from, 1)[0];
+    boardDraft.splice(to <= from ? to : to - 1, 0, item);
+    renderBoard();
+  });
+}
+async function saveBoard() {
+  try { const r = await api('PUT', '/api/config/board', { board: boardDraft }); toast(`Board saved (${r.count} tiles)${r.repositioned ? `, ${r.repositioned} player(s) moved` : ''} — overlay + !map updated`, 'ok'); }
+  catch (e) { toast('Save failed: ' + e.message, 'err'); }
+}
+
+// ── Cards editor (+ rarity odds) ──
+let cardsDraft = [], cardsMeta = {}, raritiesDraft = {};
+async function loadCards() {
+  const cfg = await api('GET', '/api/config');
+  cardsDraft = cfg.cards.map((c) => ({ ...c, effect: { ...c.effect } }));
+  raritiesDraft = JSON.parse(JSON.stringify(cfg.rarities || {}));
+  cardsMeta = cfg.meta;
+  renderRarities();
+  renderCards();
+}
+function raritySum() { return Object.values(raritiesDraft).reduce((a, r) => a + (Number(r.weight) || 0), 0) || 1; }
+function renderRarities() {
+  const tiers = Object.keys(raritiesDraft).map(Number).sort((a, b) => a - b);
+  const sum = raritySum();
+  $('#rarity-list').innerHTML = tiers.map((t) => {
+    const r = raritiesDraft[t];
+    return `<div class="tun"><label>${'★'.repeat(t)} <span class="mut">${esc(r.label || '')}</span>
+      <span class="row" style="gap:8px"><input type="number" min="0" step="1" value="${r.weight}" oninput="raritySet(${t},this.value)" style="width:90px" />
+      <b id="rpct-${t}">${((Number(r.weight)||0)/sum*100).toFixed(1)}%</b></span></label></div>`;
+  }).join('');
+}
+function raritySet(t, v) {
+  raritiesDraft[t].weight = Math.max(0, Number(v) || 0);
+  const sum = raritySum();
+  Object.keys(raritiesDraft).forEach((k) => { const el = document.getElementById('rpct-' + k); if (el) el.textContent = ((Number(raritiesDraft[k].weight)||0)/sum*100).toFixed(1) + '%'; });
+}
+async function saveRarities() {
+  const body = {};
+  Object.entries(raritiesDraft).forEach(([t, r]) => { body[t] = Number(r.weight) || 0; });
+  try { await api('PUT', '/api/config/rarities', { rarities: body }); toast('Rarity odds saved (applied live)', 'ok'); }
+  catch (e) { toast('Save failed: ' + e.message, 'err'); }
+}
+function renderCards() {
+  $('#cards-count').textContent = `(${cardsDraft.length})`;
+  const imgOpts = (sel) => ['<option value="">— pick art —</option>'].concat(
+    (cardsMeta.cardImages || []).map((f) => { const p = 'assets/cards/' + f; return `<option value="${p}" ${p===sel?'selected':''}>${f}</option>`; })).join('');
+  const kindOpts = (sel) => cardsMeta.cardEffectKinds.map((k) => `<option ${k===sel?'selected':''}>${k}</option>`).join('');
+  $('#cards-list').innerHTML = cardsDraft.map((c, i) => `
+    <div class="card-edit">
+      <img src="${esc(c.image)}" onerror="this.style.opacity=.2" />
+      <div class="fields">
+        <label>id<input value="${esc(c.id)}" oninput="cardSet(${i},'id',this.value)" /></label>
+        <label>name<input value="${esc(c.name)}" oninput="cardSet(${i},'name',this.value)" /></label>
+        <label>rarity (1–5)<input type="number" min="1" max="5" value="${c.rarity}" oninput="cardSet(${i},'rarity',this.value)" /></label>
+        <label>art<select onchange="cardSet(${i},'image',this.value); renderCards()">${imgOpts(c.image)}</select></label>
+        <label>image path<input value="${esc(c.image)}" oninput="cardSet(${i},'image',this.value)" /></label>
+        <label>effect kind<select onchange="cardSetEff(${i},'kind',this.value)">${kindOpts(c.effect.kind)}</select></label>
+        <label>effect value<input type="number" step="0.05" value="${c.effect.value}" oninput="cardSetEff(${i},'value',this.value)" /></label>
+        <label>effect label<input value="${esc(c.effect.label)}" oninput="cardSetEff(${i},'label',this.value)" /></label>
+        <label>effect icon<input value="${esc(c.effect.icon)}" oninput="cardSetEff(${i},'icon',this.value)" /></label>
+        <label>&nbsp;<button class="btn bad sm" onclick="cardDelete(${i})">✖ delete card</button></label>
+      </div>
+    </div>`).join('');
+}
+function cardSet(i, k, v) { cardsDraft[i][k] = (k === 'rarity') ? Number(v) : v; }
+function cardSetEff(i, k, v) { cardsDraft[i].effect[k] = (k === 'value') ? Number(v) : v; }
+function cardDelete(i) { cardsDraft.splice(i, 1); renderCards(); }
+function addCard() {
+  cardsDraft.push({ id: 'card' + Date.now().toString().slice(-5), name: 'New Card', image: '', rarity: 1, effect: { kind: 'gain-add', value: 0.1, label: 'Lucky +10%', icon: '🪙' } });
+  renderCards();
+}
+async function saveCards() {
+  const ids = cardsDraft.map((c) => c.id);
+  if (new Set(ids).size !== ids.length) return toast('duplicate card ids — fix before saving', 'err');
+  try { const r = await api('PUT', '/api/config/cards', { cards: cardsDraft }); toast(`Cards saved (${r.count})`, 'ok'); }
+  catch (e) { toast('Save failed: ' + e.message, 'err'); }
+}
+
+// ── Tunables ──
+let tunMeta = {};
+async function loadTunables() {
+  const cfg = await api('GET', '/api/config');
+  tunMeta = cfg.meta;
+  const t = cfg.tunables;
+  $('#tun-list').innerHTML = Object.entries(t).map(([k, v]) =>
+    `<div class="tun"><label>${k}<input type="number" step="${Number.isInteger(v)?1:0.05}" id="tun-${k}" value="${v}" /></label></div>`).join('');
+  $('#tun-restart').innerHTML = `<p class="hint">Restart-only (baked in at startup): <b>${(tunMeta.restartTunables||[]).join(', ')}</b> — edit in game.ts.</p>`;
+}
+async function saveTunables() {
+  const body = {};
+  $('#tun-list').querySelectorAll('input').forEach((inp) => { body[inp.id.replace('tun-', '')] = Number(inp.value); });
+  try { await api('PUT', '/api/config/tunables', body); toast('Tunables saved (applied live)', 'ok'); }
+  catch (e) { toast('Save failed: ' + e.message, 'err'); }
+}
+
+// ── Auto-refresh loops ──
+setInterval(() => { if (activeTab === 'players' && $('#players-auto').checked) loadPlayers(); }, 4000);
+setInterval(() => { if (activeTab === 'history' && $('#hist-auto').checked) loadHistory(false); }, 3000);
+
+loadPlayers();
+</script>
+</body>
+</html>

@@ -12,17 +12,24 @@ body {
 /* ── Roll panel ──────────────────────────────────────────────────────────────
    No background — just tiles + character floating over stream.
    ───────────────────────────────────────────────────────────────────────── */
+/* --game-scale: one knob to make the whole game (board + character + name/dice labels +
+   die) bigger/smaller. Scales from the bottom-centre so it grows upward off the panel. */
+:root { --game-scale: 1.18; }
 #roll-panel {
   position: fixed;
   bottom: 0; left: 0; right: 0;
   height: 420px;
-  transform: translateY(100%);
+  transform-origin: bottom center;
+  /* Hidden state slides fully below the viewport. 100% isn't enough because the panel is
+     scaled up (--game-scale) from the bottom, so the scaled-up TOP content (the name/dice/
+     coins badges above the avatar) would still peek; 132% clears it. */
+  transform: translateY(132%) scale(var(--game-scale));
   transition: transform 0.55s cubic-bezier(0.34, 1.3, 0.64, 1);
   pointer-events: none;
 }
 
 #roll-panel.visible {
-  transform: translateY(0);
+  transform: translateY(0) scale(var(--game-scale));
 }
 
 #panel-content {
@@ -229,6 +236,51 @@ body {
   white-space: nowrap;
   animation: dice-pop 0.3s cubic-bezier(0.2, 1.4, 0.5, 1);
 }
+
+/* This-week RANK + coins badge — sits directly above the dice-left badge. Shows "#N 🪙 1243".
+   Default (4th+/unranked) = plain WHITE; the top 3 get coloured "frames" (rank-1/2/3 below). */
+#strip-coins {
+  position: relative;       /* for the rank-frame shimmer ::after */
+  background: rgba(10, 14, 26, 0.82);
+  color: #ffffff;
+  font-size: 15px;
+  font-weight: 900;
+  padding: 4px 12px;
+  margin-bottom: 6px;       /* small gap above the dice-left badge */
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  overflow: hidden;         /* clip the reel + shimmer to the pill */
+  animation: dice-pop 0.3s cubic-bezier(0.2, 1.4, 0.5, 1);
+}
+#strip-coins .coin-rank { font-weight: 900; opacity: 0.95; margin-right: 1px; }
+/* The number lives in its own span so it can slot-roll independently of the 🪙 icon. */
+#strip-coins .coin-val { display: inline-block; will-change: transform; }
+/* Spinning-reel motion while the count rolls — up for a gain, down for a loss. */
+@keyframes coin-reel-up   { 0% { transform: translateY(40%);  } 50% { transform: translateY(0); } 100% { transform: translateY(-40%); } }
+@keyframes coin-reel-down { 0% { transform: translateY(-40%); } 50% { transform: translateY(0); } 100% { transform: translateY(40%);  } }
+#strip-coins .coin-val.reel-up   { animation: coin-reel-up   0.12s linear infinite; }
+#strip-coins .coin-val.reel-down { animation: coin-reel-down 0.12s linear infinite; }
+/* Settle flash: green when it climbed, red when it dropped. */
+#strip-coins .coin-val.flash-up   { color: #7CFFB0; transition: color 0.6s ease; }
+#strip-coins .coin-val.flash-down { color: #FF8F8F; transition: color 0.6s ease; }
+
+/* ── Rank frames (top 3) — gold / shimmery silver / bronze, each clearly ≠ plain white ── */
+#strip-coins.rank-1 { color: #FFD24A; border-color: rgba(255,205,70,0.95);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.45), 0 0 14px 2px rgba(255,200,60,0.55); }
+#strip-coins.rank-2 { color: #C3D4E6; border-color: rgba(200,216,232,0.95);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.45), 0 0 12px 2px rgba(190,210,235,0.5); }
+#strip-coins.rank-3 { color: #E29A5A; border-color: rgba(205,127,50,0.95);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.45), 0 0 12px 2px rgba(205,127,50,0.45); }
+/* Shimmer sweep on gold + silver (the "shimmery" ones); bronze stays matte. */
+#strip-coins.rank-1::after, #strip-coins.rank-2::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(115deg, transparent 38%, rgba(255,255,255,0.45) 50%, transparent 62%);
+  background-size: 250% 100%;
+  animation: coin-shimmer 2.6s linear infinite;
+}
+@keyframes coin-shimmer { 0% { background-position: 150% 0; } 100% { background-position: -150% 0; } }
 @keyframes dice-pop {
   0%   { transform: scale(0.4); opacity: 0; }
   60%  { transform: scale(1.12); }
@@ -569,6 +621,16 @@ body {
   position: absolute; inset: 0;
   background: transparent;
 }
+/* Owner badge at the top of the booster column — "X's pack" so it's clear whose cards. */
+#booster-owner {
+  position: absolute; top: 22px; left: 50%; transform: translateX(-50%); z-index: 30;
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 18px 6px 6px; border-radius: 999px;
+  background: rgba(10,12,24,0.85); border: 1px solid rgba(255,255,255,0.18);
+  box-shadow: 0 4px 16px rgba(0,0,0,.5);
+}
+#booster-owner img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(255,255,255,.85); background: #333; }
+#booster-owner span { color: #fff; font-weight: 900; font-size: 18px; white-space: nowrap; }
 #booster-overlay.closing #booster-backdrop,
 #booster-overlay.closing #booster-stage { animation: fade-out 0.45s ease forwards; }
 
@@ -913,29 +975,115 @@ body {
   background: var(--c); box-shadow: 0 0 8px 1px var(--c);
 }
 
-/* ── !dice popup (left side: avatar + dice symbols + breakdown) ───────────────── */
-#dice-popup {
-  position: fixed; left: 28px; top: 50%; z-index: 108;
-  display: flex; align-items: center; gap: 16px;
-  padding: 16px 22px 16px 16px; border-radius: 20px;
+/* ── Stat popups (!dice + !money/!rank): a TOP-LEFT vertical stack ─────────────────
+   The container is fixed top-left; each .stat-pop is a flex row that slides in from the
+   left. Several can show at once (auto-fit to viewport height, handled in main.js). */
+#stat-stack {
+  position: fixed; left: 28px; top: 22px; z-index: 108;
+  display: flex; flex-direction: column; gap: 12px;
+  pointer-events: none;
+}
+.stat-pop {
+  display: flex; align-items: center; gap: 15px;
+  padding: 14px 22px 14px 14px; border-radius: 20px;
   background: rgba(12,16,28,0.92); border: 2px solid rgba(120,170,255,0.55);
   box-shadow: 0 8px 28px rgba(0,0,0,0.55), 0 0 22px 2px rgba(120,170,255,0.25);
+  transform: translateX(-130%); opacity: 0;
+  transition: transform 0.42s cubic-bezier(.2,1.1,.4,1), opacity 0.42s ease;
+}
+.stat-pop.visible { transform: translateX(0); opacity: 1; }
+.stat-pop.money {
+  background: rgba(22,17,6,0.93); border-color: rgba(255,210,74,0.6);
+  box-shadow: 0 8px 28px rgba(0,0,0,0.55), 0 0 22px 2px rgba(255,210,74,0.25);
+}
+.sp-avatar {
+  width: 74px; height: 74px; border-radius: 50%; object-fit: cover; background: #333;
+  border: 3px solid rgba(255,255,255,0.92); box-shadow: 0 2px 14px rgba(0,0,0,0.6); flex-shrink: 0;
+}
+.stat-pop.money .sp-avatar { border-color: rgba(255,225,150,0.95); }
+.sp-body { display: flex; flex-direction: column; gap: 6px; }
+.sp-name { color: #fff; font-weight: 900; font-size: 26px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+/* dice card */
+.sp-dice { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; max-width: 420px; }
+.sp-dice .die-pip { font-size: 30px; line-height: 1; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+.sp-dice .die-more { color: #cfe0ff; font-weight: 900; font-size: 24px; margin-left: 2px; }
+.sp-dice .die-none { color: rgba(255,255,255,0.5); font-weight: 800; font-size: 20px; }
+.sp-dice .sp-count { color: #ffd24a; font-weight: 900; font-size: 24px; margin-left: 6px; }
+.sp-sub  { color: rgba(255,255,255,0.82); font-weight: 800; font-size: 19px; }
+.sp-next { color: #9fe0ff; font-weight: 800; font-size: 18px; }
+.sp-next:empty { display: none; }
+/* money card */
+.sp-rank  { color: #ffd24a; font-weight: 900; font-size: 20px; }
+.sp-lines { color: rgba(255,255,255,0.88); font-weight: 800; font-size: 19px; display: flex; flex-direction: column; gap: 3px; }
+.sp-lines .mp-muted { color: rgba(255,255,255,0.55); font-weight: 700; font-size: 16px; }
+
+/* ── Info panels (houses / map / rules) — LEFT-docked, like the cards panel ─────── */
+.info-modal {
+  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 109;
+  transform: translateX(-100%); pointer-events: none;
+  display: flex; flex-direction: column; gap: 16px;
+  padding: 32px 22px 24px;
+  background: rgba(8,10,22,0.96); border-right: 1px solid rgba(255,255,255,0.1);
+  transition: transform 0.5s cubic-bezier(0.34, 1.2, 0.64, 1);
+}
+.info-modal.visible { transform: translateX(0); }
+.info-title { text-align: center; color: #fff; font-weight: 900; font-size: 26px; letter-spacing: 1px; }
+.info-body { overflow-y: auto; color: rgba(255,255,255,0.9); }
+
+/* !houses — a small compact popup on the LEFT (like the !dice popup), not a full panel */
+#houses-panel {
+  position: fixed; left: 28px; top: 50%; z-index: 109;
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 16px 20px; border-radius: 20px; min-width: 320px; max-width: 430px;
+  background: rgba(12,16,28,0.92); border: 2px solid rgba(150,220,160,0.55);
+  box-shadow: 0 8px 28px rgba(0,0,0,0.55), 0 0 22px 2px rgba(150,220,160,0.22);
   transform: translate(-130%, -50%); opacity: 0; pointer-events: none;
   transition: transform 0.42s cubic-bezier(.2,1.1,.4,1), opacity 0.42s ease;
 }
-#dice-popup.visible { transform: translate(0, -50%); opacity: 1; }
-#dice-pop-avatar {
-  width: 76px; height: 76px; border-radius: 50%; object-fit: cover; background: #333;
-  border: 3px solid rgba(255,255,255,0.92); box-shadow: 0 2px 14px rgba(0,0,0,0.6); flex-shrink: 0;
+#houses-panel.visible { transform: translate(0, -50%); opacity: 1; }
+#houses-panel .info-title { font-size: 20px; }
+/* one compact row per tile: "Tile N · 🏠 · avatar · name" */
+.house-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-radius: 12px; background: rgba(255,255,255,0.06); margin-bottom: 7px; font-weight: 800; font-size: 15px; color: #fff; }
+.house-row:last-child { margin-bottom: 0; }
+.house-row img { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(255,255,255,0.6); background: #333; flex-shrink: 0; }
+.house-row .hr-tile { color: #9fe0a0; min-width: 52px; font-weight: 900; font-size: 14px; }
+.house-row .hr-emoji { font-size: 20px; }
+.house-row .hr-name { font-weight: 900; }
+.house-row .hr-sale { color: rgba(255,255,255,0.45); font-style: italic; font-weight: 700; font-size: 14px; }
+
+/* board map — a VERTICAL square loop on the LEFT, same footprint as the cards panel */
+#map-panel {
+  left: 0; right: auto; top: 0; bottom: 0; width: 500px; max-height: none;
+  border-radius: 0; border: none; border-right: 1px solid rgba(255,255,255,0.1);
+  padding: 16px 12px 14px; gap: 10px;   /* trimmed so the tiles get a bit more room */
+  transform: translateX(-100%);
 }
-#dice-pop-body { display: flex; flex-direction: column; gap: 6px; }
-#dice-pop-name { color: #fff; font-weight: 900; font-size: 19px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
-#dice-pop-dice { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 320px; }
-#dice-pop-dice .die-pip { font-size: 26px; line-height: 1; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
-#dice-pop-dice .die-more { color: #cfe0ff; font-weight: 900; font-size: 17px; margin-left: 2px; }
-#dice-pop-dice .die-none { color: rgba(255,255,255,0.5); font-weight: 800; font-size: 16px; }
-#dice-pop-count { color: #ffd24a; font-weight: 900; font-size: 18px; margin-left: 6px; }
-#dice-pop-sub  { color: rgba(255,255,255,0.7); font-weight: 700; font-size: 13px; }
+#map-panel.visible { transform: translateX(0); }
+#map-grid { display: grid; gap: 7px; }
+#map-grid.ring { grid-template-columns: repeat(4, 1fr); grid-template-rows: repeat(10, 1fr); flex: 1; min-height: 0; }
+.map-tile { border-radius: 11px; padding: 4px; text-align: center; color: #16181f; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; box-shadow: 0 2px 6px rgba(0,0,0,.3); min-height: 0; position: relative; }
+.map-tile .mt-num { font-size: 12px; opacity: 0.6; font-weight: 800; }
+.map-tile .mt-emoji { font-size: 33px; line-height: 1; }
+.map-tile .mt-label { font-size: 16px; font-weight: 900; line-height: 1.05; }
+.map-tile .mt-you { font-size: 12px; font-weight: 900; color: #b00020; letter-spacing: .5px; }
+.map-tile .mt-emoji-sm { font-size: 22px; }
+.map-tile .mt-owner { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(0,0,0,.35); background: #333; }
+.map-tile .mt-ownername { font-size: 12px; font-weight: 900; line-height: 1; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-tile.current { outline: 3px solid #ff3b3b; box-shadow: 0 0 16px 3px rgba(255,59,59,.7); transform: scale(1.04); z-index: 2; }
+/* center of the loop: who/where you are + what's next */
+.map-center { grid-row: 2 / 10; grid-column: 2 / 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #fff; text-align: center; padding: 6px; }
+.map-center img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; border: 3px solid rgba(255,255,255,.85); background: #333; }
+.map-center .mc-name { font-size: 18px; font-weight: 900; }
+.map-center .mc-here { font-size: 14px; font-weight: 800; color: #ffd24a; }
+.map-center .mc-next { font-size: 13px; font-weight: 700; color: rgba(255,255,255,.75); }
+
+/* rules — a tile guide: each row is a colored tile-icon chip + name + short blurb.
+   Larger type fills the vertical space; long blurbs wrap inside the 500px panel. */
+#rules-body { display: flex; flex-direction: column; gap: 15px; font-size: 22px; line-height: 1.3; font-weight: 700; }
+#rules-body b { color: #ffd24a; }
+.rule-tile { display: flex; align-items: center; gap: 15px; }
+.rule-icon { flex-shrink: 0; width: 50px; height: 50px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-size: 28px; box-shadow: 0 2px 6px rgba(0,0,0,.35); }
+.rule-text { flex: 1; }
 
 /* ════════════════════════════════════════════════════════════════════════════
    HOUSE RENT — build / collect / rent / steal
@@ -1077,6 +1225,77 @@ body {
   font-size: 44px; line-height: 1;
   filter: drop-shadow(0 2px 4px rgba(0,0,0,0.45));
 }
+/* Big ☕ icon on an unowned Cafe tile (replaced by the storefront once built). */
+.strip-tile .cafe-label {
+  font-size: 40px; line-height: 1;
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.45));
+}
+
+/* ── Cafe storefront drawn BEHIND a strip tile (sized to match the house) ─────── */
+.strip-tile.has-cafe { overflow: visible; }
+.strip-cafe-wrap {
+  position: absolute; left: 50%; bottom: 80px;   /* same height behind the tile as the house */
+  transform: translateX(-50%); pointer-events: none;
+}
+.cafe {
+  position: relative; width: 210px; display: flex; flex-direction: column; align-items: center;
+  filter: drop-shadow(0 12px 14px rgba(0,0,0,0.35));
+}
+.cafe.mini { transform: scale(0.66); transform-origin: bottom center; }
+
+/* Sign board on two posts, with a coffee cup. */
+.cafe-sign {
+  position: relative; width: 90px; height: 54px; margin-bottom: 20px;
+  background: #F2E7CE; border: 4px solid #3a2a1d; border-radius: 11px;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 3px 6px rgba(0,0,0,0.3); z-index: 3;
+}
+.cafe-sign::before, .cafe-sign::after {  /* the two posts down to the awning */
+  content: ''; position: absolute; bottom: -20px; width: 7px; height: 20px; background: #3a2a1d;
+}
+.cafe-sign::before { left: 22px; }
+.cafe-sign::after  { right: 22px; }
+.cafe-sign-cup { font-size: 36px; line-height: 1; }
+
+/* Striped awning with a scalloped valance hanging below it. */
+.cafe-awning {
+  position: relative; width: 210px; height: 44px;
+  background: repeating-linear-gradient(90deg, #9C6B43 0 25px, #C99A6B 25px 50px);
+  border: 4px solid #3a2a1d; border-bottom: none; border-radius: 11px 11px 0 0;
+  z-index: 2;
+}
+.cafe-awning::after {  /* sawtooth valance trim */
+  content: ''; position: absolute; left: -4px; right: -4px; bottom: -15px; height: 16px;
+  background: #8a5d39;
+  clip-path: polygon(0 0,8% 100%,16% 0,24% 100%,32% 0,40% 100%,48% 0,56% 100%,64% 0,72% 100%,80% 0,88% 100%,96% 0,100% 0);
+}
+
+/* Body: cream box with a door + a shiny window. */
+.cafe-body {
+  position: relative; width: 188px; height: 110px;
+  background: #F4EAD4; border: 4px solid #3a2a1d; border-top: none;
+  border-radius: 0 0 11px 11px; box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+  display: flex; align-items: flex-end; gap: 14px; padding: 0 16px 0 18px;
+}
+.cafe-door {
+  width: 44px; height: 76px; background: #A9733F; border: 3px solid #3a2a1d;
+  border-bottom: none; border-radius: 9px 9px 0 0; position: relative;
+}
+.cafe-door::after { /* knob */
+  content: ''; position: absolute; right: 6px; top: 34px; width: 6px; height: 6px;
+  border-radius: 50%; background: #3a2a1d;
+}
+.cafe-window {
+  flex: 1; height: 64px; background: linear-gradient(135deg, #BFE0F2 0 60%, #D8EEFA 60%);
+  border: 3px solid #3a2a1d; border-bottom: none; border-radius: 7px 7px 0 0;
+  position: relative; overflow: hidden;
+}
+.cafe-window::before, .cafe-window::after { /* two diagonal shine lines */
+  content: ''; position: absolute; top: -12px; width: 6px; height: 100px;
+  background: rgba(255,255,255,0.7); transform: rotate(38deg);
+}
+.cafe-window::before { left: 22px; }
+.cafe-window::after  { left: 48px; }
 .jackpot-bag {
   position: absolute; z-index: 46; font-size: 84px; transform: translate(-50%, 0);
   filter: drop-shadow(0 6px 12px rgba(0,0,0,0.55));

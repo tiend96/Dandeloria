@@ -64,22 +64,42 @@ export const CARDS: Card[] = [
 
 export const CARD_BY_ID: Record<string, Card> = Object.fromEntries(CARDS.map((c) => [c.id, c]));
 
+// Replace the whole card catalogue (dashboard editor): swap CARDS' contents in place so every
+// `import { CARDS }` consumer sees the new list, and rebuild the CARD_BY_ID index.
+export function applyCardsConfig(cards: Card[]): void {
+  CARDS.length = 0;
+  CARDS.push(...cards);
+  for (const k of Object.keys(CARD_BY_ID)) delete CARD_BY_ID[k];
+  for (const c of CARDS) CARD_BY_ID[c.id] = c;
+}
+
+// Update rarity pull odds (dashboard): mutate RARITIES in place so rollCard() picks up the new
+// weights live. Accepts `{ tier: weight }` or `{ tier: { weight,label,color } }`. `weight` is a
+// RELATIVE pull weight (they need not sum to 100 — rollCard renormalises over active tiers).
+export function applyRaritiesConfig(r: Record<string, number | Partial<Rarity>>): void {
+  for (const [k, v] of Object.entries(r)) {
+    const tier = Number(k);
+    if (!RARITIES[tier]) continue;
+    if (typeof v === 'number') { if (Number.isFinite(v)) RARITIES[tier].weight = Math.max(0, v); }
+    else if (v && typeof v === 'object') {
+      if (v.weight != null && Number.isFinite(v.weight)) RARITIES[tier].weight = Math.max(0, v.weight);
+      if (v.label != null) RARITIES[tier].label = String(v.label);
+      if (v.color != null) RARITIES[tier].color = String(v.color);
+    }
+  }
+}
+
 // Tiers that actually have at least one card, so odds renormalise as you add tiers.
 function activeTiers(): number[] {
   return [...new Set(CARDS.map((c) => c.rarity))].sort((a, b) => a - b);
 }
 
 // How many cards a booster gives: 65% → 1, 25% → 2, 10% → 3. Duplicates are allowed
-// (each rolled independently) and shown as separate cards.
+// (each rolled independently) and shown as separate cards. The welcome + passing-START
+// packs use these same odds (no longer a more-generous rate).
 export function rollBoosterSize(): number {
   const r = Math.random();
   return r < 0.10 ? 3 : r < 0.35 ? 2 : 1;
-}
-
-// Welcome / passing-START packs are more generous: 25% → 1, 50% → 2, 25% → 3.
-export function rollWelcomeBoosterSize(): number {
-  const r = Math.random();
-  return r < 0.25 ? 1 : r < 0.75 ? 2 : 3;
 }
 
 /** Roll one card: pick a rarity tier by weight, then a uniform card within it. */

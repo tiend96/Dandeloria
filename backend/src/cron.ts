@@ -1,10 +1,9 @@
 import cron from 'node-cron';
-import { grantDailyDice, resetSeason, getAllViewers, addWatchDice, addWatchMinutes, getMeta, setMeta } from './db';
+import { grantDailyDice, resetSeason, getAllViewers, addWatchDice, addWatchMinutes, setWatchProgress, getMeta, setMeta } from './db';
 import { getChatters } from './twitch';
 import { WATCH_BONUS_INTERVAL_MINUTES, DICE_CAP, DAILY_GRANT_HOUR } from './game';
 
-// Track how many polling intervals each viewer has been present without a dice bonus
-const watchIntervalCount: Map<string, number> = new Map();
+const POLL_MINUTES = 1; // the chatter poll cadence below (keep in sync with the cron expr)
 
 // The "grant day" is the calendar date of the most recent DAILY_GRANT_HOUR (local)
 // that has already passed. Before that hour, today's grant hasn't happened yet, so
@@ -25,7 +24,8 @@ function maybeGrantDaily(onStateChange: () => void): void {
   if (last === today) return; // already granted for this grant day
   grantDailyDice();
   setMeta('last_daily_grant', today);
-  watchIntervalCount.clear();
+  // NOTE: watchtime progress is NOT cleared here — it's persisted per-viewer and carries
+  // through the day so the "minutes to next die" countdown stays accurate.
   console.log(`[CRON] Daily dice granted for ${today} (previous: ${last ?? 'never'})`);
   onStateChange();
 }
@@ -72,8 +72,9 @@ export function startCrons(
     maybeGrantDaily(onStateChange);
   });
 
-  // Poll chatters every 5 minutes to track watch time
-  cron.schedule('*/5 * * * *', async () => {
+  // Poll chatters every minute to track watch time (so a watchtime die lands within ~1
+  // min of the true 30-min mark instead of being rounded up to the next 5-min tick).
+  cron.schedule('* * * * *', async () => {
     if (!broadcasterId) return;
     const chatterIds = await getChatters(clientId, broadcasterId);
     if (!chatterIds.length) return;
@@ -81,23 +82,24 @@ export function startCrons(
     const viewers = getAllViewers();
     const viewerMap = new Map(viewers.map((v) => [v.twitch_id, v]));
 
+    const nowIso = new Date().toISOString();
     for (const chatterId of chatterIds) {
       const viewer = viewerMap.get(chatterId);
       if (!viewer) continue;
 
-      addWatchMinutes(chatterId, 5);
+      addWatchMinutes(chatterId, POLL_MINUTES); // all-time watch stat
 
-      const count = (watchIntervalCount.get(chatterId) ?? 0) + 1;
-      watchIntervalCount.set(chatterId, count);
-
-      // Award 1 watchtime bonus die per WATCH_BONUS_INTERVAL_MINUTES present in chat
-      const intervalsNeeded = WATCH_BONUS_INTERVAL_MINUTES / 5;
-      if (count >= intervalsNeeded) {
+      // Accumulate progress toward the next watchtime die (persisted, so `!dice` can show
+      // a live countdown and the award survives restarts).
+      const progress = (viewer.watch_progress_minutes ?? 0) + POLL_MINUTES;
+      if (progress >= WATCH_BONUS_INTERVAL_MINUTES) {
         if (viewer.watch_dice < DICE_CAP) {
           addWatchDice(chatterId, 1);
           console.log(`[WATCH] +1 watchtime die for ${viewer.display_name}`);
         }
-        watchIntervalCount.set(chatterId, 0);
+        setWatchProgress(chatterId, 0, nowIso); // reset whether or not capped (matches prior behaviour)
+      } else {
+        setWatchProgress(chatterId, progress, nowIso);
       }
     }
   });

@@ -32,6 +32,7 @@
         -->
         <div id="strip-token">
           <div id="strip-bounce">
+            <div id="strip-coins" class="hidden"></div>
             <div id="strip-dice" class="hidden"></div>
             <div id="strip-username"></div>
             <div id="strip-avatar-wrap">
@@ -78,6 +79,11 @@
   <!-- Booster opening overlay (pack rip → card reveal) -->
   <div id="booster-overlay" class="hidden">
     <div id="booster-backdrop"></div>
+    <!-- Whose pack this is (so viewers can tell at a glance who pulled the cards). -->
+    <div id="booster-owner" class="hidden">
+      <img id="booster-owner-avatar" src="" alt="" />
+      <span id="booster-owner-name"></span>
+    </div>
     <div id="booster-stage">
       <div id="booster-pack">
         <div class="pack-half pack-top"></div>
@@ -125,14 +131,22 @@
     <div id="cards-grid"></div>
   </div>
 
-  <!-- !dice popup: slides in on the LEFT — avatar + a row of dice symbols + breakdown. -->
-  <div id="dice-popup" class="hidden">
-    <img id="dice-pop-avatar" src="" alt="" />
-    <div id="dice-pop-body">
-      <div id="dice-pop-name"></div>
-      <div id="dice-pop-dice"></div>
-      <div id="dice-pop-sub"></div>
-    </div>
+  <!-- Stat popups (!dice + !money/!rank): stack down the TOP-LEFT edge, several at once
+       (auto-fit to screen height, the rest queue). Each card is built dynamically in JS. -->
+  <div id="stat-stack"></div>
+
+  <!-- Center info modals: house owners / board map / rules. -->
+  <div id="houses-panel" class="hidden">
+    <div class="info-title">🏠☕ Building Owners</div>
+    <div id="houses-list"></div>
+  </div>
+  <div id="map-panel" class="info-modal hidden">
+    <div class="info-title">🗺️ The Board</div>
+    <div id="map-grid" class="info-body"></div>
+  </div>
+  <div id="rules-panel" class="info-modal hidden">
+    <div class="info-title">📜 Tile Guide</div>
+    <div id="rules-body" class="info-body"></div>
   </div>
 
   <script src="js/sounds.js"></script>
@@ -143,6 +157,7 @@
   <script src="js/cards.js"></script>
   <script src="js/duel.js"></script>
   <script src="js/house.js"></script>
+  <script src="js/cafe.js"></script>
   <script src="js/jackpot.js"></script>
   <script src="js/main.js"></script>
 </body>

@@ -99,7 +99,7 @@ function _placeStripHouse(tileEl) {
 function houseMessage(h) {
   switch (h && h.action) {
     case 'build':   return `🏠 ${(h.owner && h.owner.displayName) || ''} built a house!`;
-    case 'collect': return `🏠 Collected 💰${h.amount} rent!`;
+    case 'collect': return (h.dice > 1) ? `🏠 Your house — Dice ×${h.dice}!` : `🏠 Your house — free die!`;
     case 'rent':    return h.amount > 0 ? `💸 Paid 💰${h.amount} rent to ${h.owner.displayName}!` : `🏠 No coins for rent!`;
     case 'steal':   return `🏠 ${h.owner.displayName} stole the house!`;
   }
@@ -317,7 +317,7 @@ async function _rollHouseDie(die) {
 // build/collect resolve immediately (no roll). rent/steal are a VISITOR landing on
 // someone else's house: a die is rolled first (1–5 → pay rent, 6 → steal), and the
 // outcome is only revealed after it lands.
-async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onPay) {
+async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onPay, newDice) {
   if (!house || !tileEl) return;
   const c = _tileTop(tileEl);
   switch (house.action) {
@@ -326,13 +326,13 @@ async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onP
       await _buildOnStrip(tileEl, house.owner);
       break;
     case 'collect': {
+      // Owner landing on their own house gets a FREE DIE (not coins) — same drop as Die +1.
       const houseEl = tileEl.parentElement?.querySelector('.strip-house-wrap .house');
       if (houseEl) houseEl.animate(
         [{ transform: `scale(${HOUSE_MINI}) translateY(0)` }, { transform: `scale(${HOUSE_MINI}) translateY(-26px)` }, { transform: `scale(${HOUSE_MINI}) translateY(0)` }],
         { duration: 440, easing: 'cubic-bezier(.3,1.4,.5,1)' });
-      // Coins rain down ONTO the owner — a clear "rent collected" gain.
-      _coinShowerOnChar(16); _sparkleAt(c.x, c.y, '#9be89b', 14);
-      if (typeof playCoin === 'function') playCoin();
+      _sparkleAt(c.x, c.y, '#ffe08a', 14);
+      if (typeof grantPropertyDie === 'function') grantPropertyDie(house.dice || 1, newDice);
       await _hsleep(1300);
       break;
     }

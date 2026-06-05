@@ -66,6 +66,25 @@ db.exec(`
     owner_image  TEXT,
     built_at     TEXT DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS cafes (
+    tile_id      INTEGER PRIMARY KEY,
+    owner_id     TEXT NOT NULL,
+    owner_name   TEXT NOT NULL,
+    owner_image  TEXT,
+    built_at     TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts           TEXT DEFAULT (datetime('now')),
+    twitch_id    TEXT,
+    display_name TEXT,
+    type         TEXT NOT NULL,   -- 'roll' | 'duel' | 'house' | 'cafe' | 'jackpot' | 'admin' | …
+    summary      TEXT NOT NULL,   -- human-readable one-liner for the dashboard log
+    detail       TEXT             -- optional JSON for drill-down
+  );
+  CREATE INDEX IF NOT EXISTS idx_events_id ON events(id DESC);
 `);
 
 // ── Migrations ─────────────────────────────────────────────────────────────
@@ -99,6 +118,16 @@ if (!viewerCols.has('welcomed')) {
   // would hand them the bag AND teleport them to START. Only truly-new viewers get it.
   db.exec(`UPDATE viewers SET welcomed = 1 WHERE total_tiles > 0 OR position > 0 OR laps > 0`);
 }
+// Watchtime-die progress toward the NEXT bonus die (0…WATCH_BONUS_INTERVAL_MINUTES) plus
+// the timestamp of the last 5-min poll that counted the viewer present. Together they let
+// `!dice` show a live "~N min to next die" (interpolating between polls) and make the
+// award itself survive restarts.
+if (!viewerCols.has('watch_progress_minutes')) {
+  db.exec(`ALTER TABLE viewers ADD COLUMN watch_progress_minutes INTEGER NOT NULL DEFAULT 0`);
+}
+if (!viewerCols.has('last_watch_poll_at')) {
+  db.exec(`ALTER TABLE viewers ADD COLUMN last_watch_poll_at TEXT`);
+}
 
 export interface Viewer {
   twitch_id: string;
@@ -118,6 +147,8 @@ export interface Viewer {
   dice_used: number;
   welcome_dice: number;
   welcomed: number;
+  watch_progress_minutes: number;
+  last_watch_poll_at: string | null;
 }
 
 const stmts = {
@@ -148,9 +179,10 @@ const stmts = {
     WHERE twitch_id = @twitch_id
   `),
 
-  // One-time first-timer welcome: stamp the bag + flag + park them on START.
+  // One-time first-timer welcome: stamp the bag + flag + park them on START + a starting
+  // balance (so House Rent — a % of the visitor's own coins — actually has bite day one).
   grantWelcome: db.prepare(
-    `UPDATE viewers SET welcome_dice = @dice, welcomed = 1, position = 0 WHERE twitch_id = @twitch_id`,
+    `UPDATE viewers SET welcome_dice = @dice, welcomed = 1, position = 0, coins = @balance, weekly_coins = @balance WHERE twitch_id = @twitch_id`,
   ),
 
   // Daily grant: accumulates +DAILY_DICE per day, capped per bucket.
@@ -166,6 +198,18 @@ const stmts = {
   addWatchDice: db.prepare(`
     UPDATE viewers SET watch_dice = MIN(watch_dice + @amount, ${DICE_CAP}) WHERE twitch_id = @twitch_id
   `),
+
+  // Watchtime-die progress: set the accumulated minutes + stamp the last poll time.
+  setWatchProgress: db.prepare(`
+    UPDATE viewers SET watch_progress_minutes = @minutes, last_watch_poll_at = @at WHERE twitch_id = @twitch_id
+  `),
+
+  // Competition rank on this week's money board (1 = top). Counts players strictly above.
+  weeklyRank: db.prepare(`
+    SELECT COUNT(*) + 1 AS rank FROM viewers
+    WHERE weekly_coins > (SELECT weekly_coins FROM viewers WHERE twitch_id = @twitch_id)
+  `),
+  playerCount: db.prepare(`SELECT COUNT(*) AS n FROM viewers`),
 
   getAllViewers: db.prepare(`SELECT * FROM viewers`),
 
@@ -234,9 +278,10 @@ export function updateViewerState(
   stmts.updateViewer.run({ twitch_id: twitchId, ...fields });
 }
 
-/** One-time first-timer welcome: grant the bag, set the flag, park them on START. */
-export function grantWelcome(twitchId: string, dice: number): void {
-  stmts.grantWelcome.run({ twitch_id: twitchId, dice });
+/** One-time first-timer welcome: grant the bag, set the flag, park them on START, and
+ *  seed their starting balance. */
+export function grantWelcome(twitchId: string, dice: number, balance: number): void {
+  stmts.grantWelcome.run({ twitch_id: twitchId, dice, balance });
 }
 
 export function grantDailyDice(): void {
@@ -263,6 +308,21 @@ export function addWatchDice(twitchId: string, amount: number): void {
   stmts.addWatchDice.run({ twitch_id: twitchId, amount });
 }
 
+/** Persist watchtime-die progress (minutes toward the next die) + the poll timestamp. */
+export function setWatchProgress(twitchId: string, minutes: number, at: string): void {
+  stmts.setWatchProgress.run({ twitch_id: twitchId, minutes, at });
+}
+
+/** This viewer's 1-based rank on the weekly money board (1 = leader). */
+export function getWeeklyRank(twitchId: string): number {
+  return (stmts.weeklyRank.get({ twitch_id: twitchId }) as { rank: number }).rank;
+}
+
+/** Total number of known players. */
+export function getPlayerCount(): number {
+  return (stmts.playerCount.get() as { n: number }).n;
+}
+
 /** Add (or subtract, with negative delta) coins for a viewer; clamps at 0. Used by PvP duels. */
 export function adjustCoins(twitchId: string, delta: number): void {
   db.prepare(
@@ -272,6 +332,13 @@ export function adjustCoins(twitchId: string, delta: number): void {
 
 export function getAllViewers(): Viewer[] {
   return stmts.getAllViewers.all() as Viewer[];
+}
+
+/** Wrap any out-of-range player positions into the new board size (after the board is resized
+ *  smaller in the dashboard). Returns how many viewers were moved. */
+export function clampPositionsToBoard(size: number): number {
+  if (!Number.isFinite(size) || size <= 0) return 0;
+  return db.prepare(`UPDATE viewers SET position = position % @size WHERE position >= @size`).run({ size }).changes;
 }
 
 export function getWeeklyLeaderboard() {
@@ -372,6 +439,117 @@ export function clearAllHouses(): void {
   db.prepare(`DELETE FROM houses`).run();
 }
 
+// ── Cafes (Cafe tiles — same ownership shape as houses) ────────────────────────
+
+export interface Cafe {
+  tile_id: number;
+  owner_id: string;
+  owner_name: string;
+  owner_image: string | null;
+  built_at: string;
+}
+
+const cafeStmts = {
+  get: db.prepare(`SELECT * FROM cafes WHERE tile_id = ?`),
+  all: db.prepare(`SELECT * FROM cafes`),
+  set: db.prepare(`
+    INSERT INTO cafes (tile_id, owner_id, owner_name, owner_image)
+    VALUES (@tile_id, @owner_id, @owner_name, @owner_image)
+    ON CONFLICT(tile_id) DO UPDATE SET
+      owner_id    = excluded.owner_id,
+      owner_name  = excluded.owner_name,
+      owner_image = excluded.owner_image,
+      built_at    = datetime('now')
+  `),
+};
+
+export function getCafe(tileId: number): Cafe | undefined {
+  return cafeStmts.get.get(tileId) as Cafe | undefined;
+}
+
+export function getAllCafes(): Cafe[] {
+  return cafeStmts.all.all() as Cafe[];
+}
+
+/** Build or transfer a cafe on a tile to a new owner. */
+export function setCafeOwner(tileId: number, ownerId: string, ownerName: string, ownerImage: string | null): void {
+  cafeStmts.set.run({ tile_id: tileId, owner_id: ownerId, owner_name: ownerName, owner_image: ownerImage });
+}
+
+export function clearAllCafes(): void {
+  db.prepare(`DELETE FROM cafes`).run();
+}
+
+// ── Board-edit ownership remap (dashboard) ────────────────────────────────────
+// When the board is reordered/inserted/deleted, ownership must FOLLOW the tile, not the
+// index. `map` is oldTileId → newTileId; rows whose old id isn't in the map (the tile was
+// deleted) are dropped. After remap, `pruneOwnership` removes any row that no longer sits on
+// a matching tile type (e.g. a house tile retyped to coin in the editor).
+export function remapHouses(map: Map<number, number>): void {
+  const rows = houseStmts.all.all() as House[];
+  const tx = db.transaction(() => {
+    db.prepare(`DELETE FROM houses`).run();
+    for (const r of rows) { const nid = map.get(r.tile_id); if (nid != null) houseStmts.set.run({ tile_id: nid, owner_id: r.owner_id, owner_name: r.owner_name, owner_image: r.owner_image }); }
+  });
+  tx();
+}
+export function remapCafes(map: Map<number, number>): void {
+  const rows = cafeStmts.all.all() as Cafe[];
+  const tx = db.transaction(() => {
+    db.prepare(`DELETE FROM cafes`).run();
+    for (const r of rows) { const nid = map.get(r.tile_id); if (nid != null) cafeStmts.set.run({ tile_id: nid, owner_id: r.owner_id, owner_name: r.owner_name, owner_image: r.owner_image }); }
+  });
+  tx();
+}
+/** Drop house/cafe ownership rows whose tile is no longer that type after a board edit. */
+export function pruneOwnership(houseTileIds: Set<number>, cafeTileIds: Set<number>): void {
+  for (const h of getAllHouses()) if (!houseTileIds.has(h.tile_id)) db.prepare(`DELETE FROM houses WHERE tile_id = ?`).run(h.tile_id);
+  for (const c of getAllCafes()) if (!cafeTileIds.has(c.tile_id)) db.prepare(`DELETE FROM cafes WHERE tile_id = ?`).run(c.tile_id);
+}
+
+// ── Event log (human-readable activity feed for the dashboard) ─────────────────
+
+export interface GameEvent {
+  id: number;
+  ts: string;
+  twitch_id: string | null;
+  display_name: string | null;
+  type: string;
+  summary: string;
+  detail: string | null;
+}
+
+const eventStmts = {
+  insert: db.prepare(`
+    INSERT INTO events (twitch_id, display_name, type, summary, detail)
+    VALUES (@twitch_id, @display_name, @type, @summary, @detail)
+  `),
+  recent: db.prepare(`SELECT * FROM events ORDER BY id DESC LIMIT @limit`),
+  recentByType: db.prepare(`SELECT * FROM events WHERE type = @type ORDER BY id DESC LIMIT @limit`),
+  recentByUser: db.prepare(`SELECT * FROM events WHERE LOWER(display_name) = LOWER(@user) ORDER BY id DESC LIMIT @limit`),
+  sinceId: db.prepare(`SELECT * FROM events WHERE id > @afterId ORDER BY id DESC LIMIT @limit`),
+};
+
+/** Append one human-readable event to the log. `detail` (any object) is stored as JSON. */
+export function recordEvent(e: { twitchId?: string | null; displayName?: string | null; type: string; summary: string; detail?: unknown }): void {
+  eventStmts.insert.run({
+    twitch_id: e.twitchId ?? null,
+    display_name: e.displayName ?? null,
+    type: e.type,
+    summary: e.summary,
+    detail: e.detail === undefined ? null : JSON.stringify(e.detail),
+  });
+}
+
+/** Most-recent events (newest first). Optional filter by type or user, or only those after an id. */
+export function getRecentEvents(opts: { limit?: number; type?: string; user?: string; afterId?: number } = {}): GameEvent[] {
+  const limit = Math.max(1, Math.min(500, opts.limit ?? 100));
+  if (opts.afterId) return eventStmts.sinceId.all({ afterId: opts.afterId, limit }) as GameEvent[];
+  if (opts.type) return eventStmts.recentByType.all({ type: opts.type, limit }) as GameEvent[];
+  if (opts.user) return eventStmts.recentByUser.all({ user: opts.user, limit }) as GameEvent[];
+  return eventStmts.recent.all({ limit }) as GameEvent[];
+}
+
 // ── Meta (small key/value store, e.g. last daily-grant day) ───────────────────
 export function getMeta(key: string): string | undefined {
   const row = db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as { value: string } | undefined;
@@ -406,11 +584,12 @@ export function clearCardsByUsername(username: string): boolean {
   return result.changes > 0;
 }
 
-/** Wipe ALL players: every viewer + their cards + their houses. Leaves auth tokens and meta intact. */
+/** Wipe ALL players: every viewer + their cards + their houses + cafes. Leaves auth tokens and meta intact. */
 export function wipeAllUsers(): number {
   const tx = db.transaction(() => {
     db.prepare(`DELETE FROM viewer_cards`).run();
     db.prepare(`DELETE FROM houses`).run();
+    db.prepare(`DELETE FROM cafes`).run();
     return db.prepare(`DELETE FROM viewers`).run().changes;
   });
   return tx();

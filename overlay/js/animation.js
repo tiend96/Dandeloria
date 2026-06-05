@@ -10,11 +10,12 @@ function spawnDice() {
 
   const tokenRect = token.getBoundingClientRect();
   const areaRect  = stripArea.getBoundingClientRect();
+  const s = panelScale(); // panel is CSS-scaled; convert scaled deltas → local space
 
   // Center X on character
-  diceWrap.style.left = (tokenRect.left - areaRect.left + tokenRect.width / 2) + 'px';
+  diceWrap.style.left = ((tokenRect.left - areaRect.left + tokenRect.width / 2) / s) + 'px';
   // Just above the token top (from strip-area bottom)
-  diceWrap.style.bottom = (areaRect.bottom - tokenRect.top + 10) + 'px';
+  diceWrap.style.bottom = ((areaRect.bottom - tokenRect.top) / s + 10) + 'px';
 
   // Show + spawn animation
   const dice  = document.getElementById('dice');
@@ -67,6 +68,16 @@ function landDice(result) {
   // (above the "×N left" badge), so the floating die label is no longer used.
 }
 
+// The roll panel is CSS-scaled by var(--game-scale). getBoundingClientRect() returns SCALED
+// viewport pixels, but elements appended INSIDE the panel (token, coins, jail cage, bag) are
+// positioned in its UNSCALED local space — so divide any screen-space delta by this to convert.
+// Returns 1 when the panel isn't scaled.
+function panelScale() {
+  const area = document.getElementById('strip-area');
+  if (!area || !area.offsetWidth) return 1;
+  return (area.getBoundingClientRect().width / area.offsetWidth) || 1;
+}
+
 // ── Token positioning helpers ─────────────────────────────────────────────────
 function snapTokenX(centerX) {
   const token = document.getElementById('strip-token');
@@ -82,7 +93,7 @@ function setTokenX(centerX) {
 
 function positionTokenVertically(tilePos) {
   const stripArea = document.getElementById('strip-area');
-  const areaH     = stripArea.getBoundingClientRect().height;
+  const areaH     = stripArea.offsetHeight; // LOCAL (unscaled) height, matches local tilePos
   const token     = document.getElementById('strip-token');
   // Avatar bottom sits 8px above tile top edge
   token.style.bottom = (areaH - tilePos.tileTop + 8) + 'px';
@@ -131,15 +142,16 @@ function dropJailBars(displayName) {
   const wrap = document.getElementById('strip-avatar-wrap');
   const ar = area.getBoundingClientRect();
   const wr = wrap.getBoundingClientRect();
+  const s  = panelScale();                            // convert scaled deltas → local space
 
   clearJailBars();
 
   // Anchor to the avatar itself, with headroom above (cat-ear frame) and a bit below
   const TOP_PAD = 36;
   const BOT_PAD = 18;
-  const cx     = wr.left - ar.left + wr.width / 2;   // centre on the avatar
-  const bottom = ar.bottom - wr.bottom - BOT_PAD;     // bottom rail below the avatar
-  const height = wr.height + TOP_PAD + BOT_PAD;        // cover the whole character
+  const cx     = (wr.left - ar.left + wr.width / 2) / s;   // centre on the avatar
+  const bottom = (ar.bottom - wr.bottom) / s - BOT_PAD;     // bottom rail below the avatar
+  const height = wr.height / s + TOP_PAD + BOT_PAD;         // cover the whole character
   const width  = 150;
 
   const cage = document.createElement('div');
@@ -192,11 +204,12 @@ function dropJailBars(displayName) {
 
 // ── Effect display ────────────────────────────────────────────────────────────
 const EFFECT_COLORS = {
-  coin: '#B5E8B0', tax: '#F7B7B7', bonus: '#FFD9A0',
+  coin: '#B5E8B0', tax: '#F7B7B7', 'tax-percent': '#F2A6C4', bonus: '#FFD9A0',
   skip: '#FFC39A', 'roll-again': '#AAC8FF', gamble: '#D9B8FF', start: '#FBEAA7',
   booster: '#7FC0FF',
   duel: '#FF8FA3',
   house: '#F3C98A',
+  cafe: '#E7C98A',
   jackpot: '#FFD24A',
 };
 

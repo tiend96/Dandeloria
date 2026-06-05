@@ -18,6 +18,82 @@ function popBadge(id, text) {
   b.style.animation = '';
 }
 
+// Current this-week money badge (sits above the dice-left badge). Shows the player's weekly
+// RANK + live weekly balance: "#5 🪙 1243". It first appears showing the PRE-roll balance,
+// then — once the landing tile's effect resolves — slot-rolls UP/DOWN to the post-roll value
+// (see bumpWeekly). The frame colour reflects rank: 1 = gold, 2 = silver, 3 = bronze, else
+// plain white. The 🪙 + number live in an inner `.coin-val` span the roller animates.
+function showWeeklyCoins(event) {
+  const before = (event && typeof event.weeklyCoinsBefore === 'number') ? event.weeklyCoinsBefore
+               : (event && typeof event.weeklyCoins === 'number') ? event.weeklyCoins : null;
+  if (before == null) return;
+  const b = document.getElementById('strip-coins');
+  if (!b) return;
+  const rank = (event && typeof event.weeklyRank === 'number' && event.weeklyRank > 0) ? event.weeklyRank : null;
+  // Frame colour by rank (default = plain white for 4th+ / unranked).
+  b.classList.remove('rank-1', 'rank-2', 'rank-3');
+  if (rank === 1) b.classList.add('rank-1');
+  else if (rank === 2) b.classList.add('rank-2');
+  else if (rank === 3) b.classList.add('rank-3');
+  const rankHtml = rank ? `<span class="coin-rank">#${rank}</span> ` : '';
+  b.innerHTML = `${rankHtml}🪙 <span class="coin-val">${before}</span>`;
+  b.classList.remove('hidden');
+  b.style.animation = 'none';
+  void b.offsetWidth;   // replay the pop
+  b.style.animation = '';
+}
+
+// Slot-machine count: roll the coin number from its current value to `target`, with a
+// vertical reel motion while rolling and a green/red flash on settle. Direction (up vs
+// down) is chosen from the sign of the change.
+let _coinRollRAF = null;
+function animateWeeklyCoinsTo(target) {
+  if (typeof target !== 'number') return;
+  const valEl = document.querySelector('#strip-coins .coin-val');
+  if (!valEl) return;
+  const start = parseInt((valEl.textContent || '').replace(/[^\d-]/g, ''), 10) || 0;
+  if (start === target) return; // no change → no roll
+  const up = target > start;
+  if (_coinRollRAF) cancelAnimationFrame(_coinRollRAF);
+  valEl.classList.remove('reel-up', 'reel-down', 'flash-up', 'flash-down');
+  void valEl.offsetWidth;
+  valEl.classList.add(up ? 'reel-up' : 'reel-down'); // spinning reel while counting
+  const dur = Math.min(1100, Math.max(550, Math.abs(target - start) * 6 + 450));
+  const t0 = performance.now();
+  const step = (now) => {
+    const p = Math.min(1, (now - t0) / dur);
+    const eased = 1 - Math.pow(1 - p, 3); // ease-out → decelerates like a reel settling
+    valEl.textContent = Math.round(start + (target - start) * eased);
+    if (p < 1) { _coinRollRAF = requestAnimationFrame(step); return; }
+    valEl.textContent = target;
+    valEl.classList.remove('reel-up', 'reel-down');
+    valEl.classList.add(up ? 'flash-up' : 'flash-down'); // settle: green up / red down
+    setTimeout(() => valEl.classList.remove('flash-up', 'flash-down'), 700);
+    _coinRollRAF = null;
+  };
+  _coinRollRAF = requestAnimationFrame(step);
+}
+
+// Roll the badge to this roll's final weekly balance — called the moment a landing tile's
+// coin change is revealed (gain/loss text + particles), so the number moves in sync.
+function bumpWeekly(event) {
+  if (event && typeof event.weeklyCoins === 'number') animateWeeklyCoinsTo(event.weeklyCoins);
+}
+
+// Deterministic per-viewer name colour (hash → bright HSL), so you can tell at a glance
+// whose turn is on the strip even when two players are on similar tiles.
+function nameColor(key) {
+  const s = String(key || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return `hsl(${h % 360}, 85%, 72%)`;
+}
+function setStripName(name, key) {
+  const el = document.getElementById('strip-username');
+  el.textContent = name;
+  el.style.color = nameColor(key || name);
+}
+
 function connect() {
   ws = new WebSocket(WS_URL);
   ws.onopen  = () => console.log('[WS] connected');
@@ -34,47 +110,170 @@ function handleMessage(msg) {
     case 'state':
       initBoard(msg.board);
       syncHouses(msg.houses);
+      if (typeof syncCafes === 'function') syncCafes(msg.cafes);
       updateLeaderboard(msg.leaderboard.weekly, msg.leaderboard.allTimeMoney, msg.leaderboard.allTimeDice);
       break;
     case 'roll':         enqueueEvent(msg); break;
     case 'leaderboard':  updateLeaderboard(msg.weekly, msg.allTimeMoney, msg.allTimeDice); break;
-    case 'show-leaderboard':
-      updateLeaderboard(msg.weekly, msg.allTimeMoney, msg.allTimeDice);
-      showLeaderboard(10000);
-      break;
-    case 'no-dice':      showNoDice(msg.displayName); break;
+    case 'show-leaderboard': enqueuePopup(msg, 10800); break;
+    case 'no-dice':      showNoDice(msg.displayName, msg.minutesToNextWatch); break;
     case 'skipped':      enqueueEvent(msg); break;
     case 'jail-attempt': enqueueEvent(msg); break;
     case 'state-update': updateLeaderboard(msg.leaderboard.weekly, msg.leaderboard.allTimeMoney, msg.leaderboard.allTimeDice); break;
-    case 'show-inventory':  showInventory(msg); break;
-    case 'show-collection': showCollection(msg); break;
-    case 'dice-info':       showDiceInfo(msg); break;
+    case 'show-inventory':  enqueuePopup(msg, 13200); break;
+    case 'show-collection': enqueuePopup(msg, 13200); break;
+    case 'dice-info':       onStatEvent(msg); break;   // top-left parallel stack (not the serial queue)
+    case 'money-info':      onStatEvent(msg); break;
+    case 'houses-info':     enqueuePopup(msg, 8500); break;
+    case 'board-map':       enqueuePopup(msg, 12200); break;
+    case 'rules-info':      enqueuePopup(msg, 16000); break;
   }
 }
 
-// Replace the local house-ownership map from a fresh `state` broadcast.
-function syncHouses(houses) {
-  if (typeof HOUSES !== 'object') return;
-  for (const k of Object.keys(HOUSES)) delete HOUSES[k];
-  (houses || []).forEach((h) => { HOUSES[h.tileId] = h.owner; });
+// ── Popup queue ───────────────────────────────────────────────────────────────
+// Side popups (leaderboard / inventory / collection / dice) each hold the screen for
+// several seconds. Without a queue, a second command instantly replaces the first
+// before it can be read ("switches too fast if used right after"). Serialize them so
+// each holds its full duration; a rapid duplicate of a popup still WAITING in the queue
+// is collapsed (keep the latest data) instead of stacking up.
+const popupQueue = [];
+let popupBusy = false;
+
+function enqueuePopup(event, holdMs) {
+  const pending = popupQueue.find(p => p.event.type === event.type);
+  if (pending) { pending.event = event; pending.holdMs = holdMs; return; }
+  popupQueue.push({ event, holdMs });
+  if (!popupBusy) processNextPopup();
 }
 
-// !dice → toast with the two buckets (Daily + Watch)
-let _dicePopTimer = null;
-function showDiceInfo(msg) {
-  const pop = document.getElementById('dice-popup');
-  if (!pop) {
-    // Fallback if the popup element isn't present.
-    showToast(`🎲 ${msg.displayName} — ${msg.total} dice left`, 5000);
-    return;
-  }
-  document.getElementById('dice-pop-avatar').src = msg.profileImage || 'assets/avatar-fallback.svg';
-  document.getElementById('dice-pop-name').textContent = msg.displayName;
+async function processNextPopup() {
+  if (!popupQueue.length) { popupBusy = false; return; }
+  popupBusy = true;
+  const { event, holdMs } = popupQueue.shift();
+  try { renderPopup(event, holdMs); } catch (e) { console.error('[popup]', e); }
+  await sleep(holdMs);
+  processNextPopup();
+}
 
-  // A row of 🎲 — one per die, capped so a big stack doesn't overflow; the exact count
-  // always shows on the right.
+function renderPopup(event, holdMs) {
+  switch (event.type) {
+    case 'show-leaderboard':
+      updateLeaderboard(event.weekly, event.allTimeMoney, event.allTimeDice);
+      showLeaderboard(10000);
+      break;
+    case 'show-inventory':  showInventory(event); break;
+    case 'show-collection': showCollection(event); break;
+    case 'houses-info':     showHousesInfo(event, holdMs); break;
+    case 'board-map':       showBoardMap(event, holdMs); break;
+    case 'rules-info':      showRulesInfo(event, holdMs); break;
+  }
+}
+
+// Generic show/hide for a popup or center modal (auto-hides ~450ms before the queue moves on).
+function _popShow(el, holdMs) {
+  el.classList.remove('hidden');
+  void el.offsetWidth;
+  el.classList.add('visible');
+  clearTimeout(el._popTimer);
+  el._popTimer = setTimeout(() => {
+    el.classList.remove('visible');
+    setTimeout(() => el.classList.add('hidden'), 450);
+  }, Math.max(800, holdMs - 450));
+}
+
+// ── Stat popups (!dice + !money/!rank): a TOP-LEFT vertical stack ────────────────
+// Unlike the serial popup queue (one-at-a-time, centred-left), these stack DOWN the
+// left edge so several viewers can read their stats at once. As many show as physically
+// fit the screen height (auto-fit); the rest queue and slide in as slots free up. A
+// repeat of the same command from the same person refreshes their card (+resets its
+// timer) instead of adding a duplicate.
+const statQueue = [];
+const STAT_HOLD = { 'dice-info': 6800, 'money-info': 7200 };
+
+function statKey(event) {
+  return `${event.type}:${event.twitchId || event.displayName || ''}`;
+}
+
+function onStatEvent(event) {
+  const key = statKey(event);
+  // Already on screen for this person+command → just refresh it and bump its timer.
+  const live = Array.from(document.getElementById('stat-stack').children)
+    .find((c) => c.dataset.key === key && !c.classList.contains('leaving'));
+  if (live) { populateStat(live, event); scheduleStatRemoval(live, event); return; }
+  // Waiting in the queue → update its data in place (show the latest when it appears).
+  const queued = statQueue.find((e) => statKey(e) === key);
+  if (queued) { Object.assign(queued, event); return; }
+  if (!tryShowStat(event)) statQueue.push(event);
+}
+
+// Try to add one popup now. Returns false (and adds nothing) if it wouldn't fit and at
+// least one popup is already showing — the caller then queues it.
+function tryShowStat(event) {
+  const stack = document.getElementById('stat-stack');
+  const el = buildStatPopup(event);
+  stack.appendChild(el); // appended hidden (translated off-left) — still occupies a flex slot
+  const maxH = window.innerHeight - 22 - 16; // minus the stack's top offset + a bottom margin
+  const fits = stack.getBoundingClientRect().height <= maxH;
+  if (!fits && stack.children.length > 1) { stack.removeChild(el); return false; }
+  requestAnimationFrame(() => el.classList.add('visible')); // slide in
+  scheduleStatRemoval(el, event);
+  return true;
+}
+
+function scheduleStatRemoval(el, event) {
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => removeStatPopup(el), STAT_HOLD[event.type] || 7000);
+}
+
+function removeStatPopup(el) {
+  clearTimeout(el._timer);
+  el.classList.add('leaving');     // exclude from key-matching while it animates out
+  el.classList.remove('visible');  // slide back off the left
+  setTimeout(() => { el.remove(); processStatQueue(); }, 460);
+}
+
+// A slot freed → fill it with as many queued popups as now fit (in arrival order).
+function processStatQueue() {
+  while (statQueue.length && tryShowStat(statQueue[0])) statQueue.shift();
+}
+
+function buildStatPopup(event) {
+  const el = document.createElement('div');
+  el.className = 'stat-pop ' + (event.type === 'dice-info' ? 'dice' : 'money');
+  el.dataset.key = statKey(event);
+  el.innerHTML = '<img class="sp-avatar" src="" alt="" /><div class="sp-body">' +
+    (event.type === 'dice-info'
+      ? '<div class="sp-name"></div><div class="sp-dice"></div><div class="sp-sub"></div><div class="sp-next"></div>'
+      : '<div class="sp-name"></div><div class="sp-rank"></div><div class="sp-lines"></div>') +
+    '</div>';
+  populateStat(el, event);
+  return el;
+}
+
+function populateStat(el, event) {
+  if (event.type === 'dice-info') renderDiceCard(el, event);
+  else renderMoneyCard(el, event);
+}
+
+// !money / !rank — rank + CURRENT this-week money (same value/logic as the token's money
+// badge: 🪙 current weekly balance, not "earned") + all-time earned.
+function renderMoneyCard(el, msg) {
+  el.querySelector('.sp-avatar').src = msg.profileImage || 'assets/avatar-fallback.svg';
+  el.querySelector('.sp-name').textContent = msg.displayName;
+  el.querySelector('.sp-rank').textContent = msg.rank
+    ? `🏅 Rank #${msg.rank}${msg.totalPlayers ? ' of ' + msg.totalPlayers : ''} this week`
+    : 'Unranked this week';
+  el.querySelector('.sp-lines').innerHTML =
+    `<div>🪙 ${msg.weeklyCoins} this week</div>` +
+    `<div class="mp-muted">🏆 ${msg.lifetimeEarned} all-time earned</div>`;
+}
+
+// !dice — avatar + a row of 🎲 (capped) + the bucket breakdown + next-watch-die countdown.
+function renderDiceCard(el, msg) {
+  el.querySelector('.sp-avatar').src = msg.profileImage || 'assets/avatar-fallback.svg';
+  el.querySelector('.sp-name').textContent = msg.displayName;
   const CAP = 12;
-  const dice = document.getElementById('dice-pop-dice');
+  const dice = el.querySelector('.sp-dice');
   dice.innerHTML = '';
   if (msg.total > 0) {
     for (let i = 0; i < Math.min(msg.total, CAP); i++) {
@@ -85,28 +284,169 @@ function showDiceInfo(msg) {
       const more = document.createElement('span'); more.className = 'die-more'; more.textContent = `+${msg.total - CAP}`;
       dice.appendChild(more);
     }
-    const cnt = document.createElement('span'); cnt.id = 'dice-pop-count'; cnt.textContent = `${msg.total} left`;
+    const cnt = document.createElement('span'); cnt.className = 'sp-count'; cnt.textContent = `${msg.total} left`;
     dice.appendChild(cnt);
   } else {
     const none = document.createElement('span'); none.className = 'die-none'; none.textContent = 'No dice left — earn more by watching!';
     dice.appendChild(none);
   }
-
-  // Breakdown of the buckets (omit any that are empty).
-  const parts = [];
-  if (msg.daily)   parts.push(`📅 ${msg.daily} Daily`);
-  if (msg.watch)   parts.push(`⏱️ ${msg.watch} Watch`);
+  const cap = msg.cap ?? 6;
+  const parts = [`📅 ${msg.daily}/${cap} Daily`, `⏱️ ${msg.watch}/${cap} Watch`];
   if (msg.welcome) parts.push(`🎁 ${msg.welcome} Welcome`);
-  document.getElementById('dice-pop-sub').textContent = parts.join('  ·  ');
+  el.querySelector('.sp-sub').textContent = parts.join('  ·  ');
+  const nextEl = el.querySelector('.sp-next');
+  if (msg.minutesToNextWatch == null) {
+    nextEl.textContent = msg.watch >= cap ? '⏱️ Watch dice full — spend some to earn more!' : '';
+  } else {
+    nextEl.textContent = `⏳ Next watch die in ~${msg.minutesToNextWatch} min (keep watching!)`;
+  }
+}
 
-  pop.classList.remove('hidden');
-  void pop.offsetWidth;
-  pop.classList.add('visible');
-  clearTimeout(_dicePopTimer);
-  _dicePopTimer = setTimeout(() => {
-    pop.classList.remove('visible');
-    setTimeout(() => pop.classList.add('hidden'), 450);
-  }, 6000);
+// !houses / !house — owner (or "for sale") for every BUILDING: the House tiles AND the Cafe.
+function showHousesInfo(msg, holdMs) {
+  const list = document.getElementById('houses-list');
+  list.innerHTML = '';
+  (msg.houses || []).forEach((h) => {
+    const emoji = h.emoji || (h.kind === 'cafe' ? '☕' : '🏠');
+    const sale = h.kind === 'cafe' ? 'for sale — land to open!' : 'for sale — land to build!';
+    const row = document.createElement('div');
+    row.className = 'house-row';
+    if (h.owner) {
+      row.innerHTML = `<span class="hr-tile">Tile ${h.tileId}</span>` +
+        `<span class="hr-emoji">${emoji}</span>` +
+        `<img src="${h.owner.profileImage || 'assets/avatar-fallback.svg'}" alt="" />` +
+        `<span class="hr-name">${h.owner.displayName}</span>`;
+    } else {
+      row.innerHTML = `<span class="hr-tile">Tile ${h.tileId}</span>` +
+        `<span class="hr-emoji">${emoji}</span>` +
+        `<span class="hr-sale">${sale}</span>`;
+    }
+    list.appendChild(row);
+  });
+  if (!list.children.length) list.innerHTML = '<div class="hr-sale">No buildings.</div>';
+  _popShow(document.getElementById('houses-panel'), holdMs);
+}
+
+// !map / !board — the whole board as a 4-wide legend grid.
+const _TILE_EMOJI = {
+  start: '🏁', coin: '🪙', tax: '💸', 'tax-percent': '🩷', bonus: '🎁', 'roll-again': '🎲',
+  booster: '🎴', duel: '⚔️', house: '🏠', cafe: '☕', gamble: '❓', jackpot: '💰',
+};
+// Lay the board out as a square loop (clockwise from top-left) the way you'd actually walk
+// it, for ANY tile count. Picks a column width that fits the left panel, derives rows from
+// the remaining perimeter, and walks the border. Even counts close perfectly; odd counts
+// leave a single empty cell (a rectangle ring can't have an odd perimeter).
+function _ringLayout(n) {
+  if (n < 4) {
+    return { cols: Math.max(1, n), rows: 1, cells: Array.from({ length: n }, (_, i) => ({ r: 1, c: i + 1 })), center: null };
+  }
+  const cols = n <= 28 ? 4 : n <= 44 ? 5 : 6;
+  const rows = Math.max(3, Math.ceil((n - 2 * cols + 4) / 2)); // perimeter 2cols+2rows-4 ≥ n
+  const order = [];
+  for (let c = 1; c <= cols; c++) order.push({ r: 1, c });          // top edge L→R
+  for (let r = 2; r <= rows; r++) order.push({ r, c: cols });       // right edge T→B
+  for (let c = cols - 1; c >= 1; c--) order.push({ r: rows, c });   // bottom edge R→L
+  for (let r = rows - 1; r >= 2; r--) order.push({ r, c: 1 });      // left edge B→T
+  return {
+    cols, rows,
+    cells: order.slice(0, n),                       // first n border cells (rest = the odd-count gap)
+    center: (rows >= 3 && cols >= 3) ? { rowEnd: rows, colEnd: cols } : null,
+  };
+}
+function showBoardMap(msg, holdMs) {
+  const grid = document.getElementById('map-grid');
+  const board = msg.board || [];
+  const you = msg.you || null;
+  const L = _ringLayout(board.length);
+  grid.classList.add('ring');
+  grid.style.gridTemplateColumns = `repeat(${L.cols}, 1fr)`;
+  grid.style.gridTemplateRows = `repeat(${L.rows}, 1fr)`;
+  grid.innerHTML = '';
+
+  // tileId → owner (house OR cafe) so those tiles can show the owner's avatar + name
+  const owners = {};
+  (msg.houses || []).forEach((h) => { if (h.owner) owners[h.tileId] = h.owner; });
+  (msg.cafes || []).forEach((c) => { if (c.owner) owners[c.tileId] = c.owner; });
+
+  board.forEach((t, i) => {
+    const p = L.cells[i]; if (!p) return;
+    const cell = document.createElement('div');
+    cell.className = 'map-tile';
+    cell.style.background = t.color || '#dfe3ea';
+    cell.style.gridRow = p.r; cell.style.gridColumn = p.c;
+    const here = you && you.position === t.id;
+    if (here) cell.classList.add('current');
+    const owner = owners[t.id];
+    const body = ((t.type === 'house' || t.type === 'cafe') && owner)
+      // Owned house/cafe: the tile icon AND the owner's avatar + name.
+      ? `<div class="mt-emoji mt-emoji-sm">${_TILE_EMOJI[t.type] || '⬜'}</div>` +
+        `<img class="mt-owner" src="${owner.profileImage || 'assets/avatar-fallback.svg'}" alt="" />` +
+        `<div class="mt-ownername">${owner.displayName}</div>`
+      : `<div class="mt-emoji">${_TILE_EMOJI[t.type] || '⬜'}</div>` +
+        `<div class="mt-label">${t.label || t.type}</div>`;
+    cell.innerHTML = `<div class="mt-num">#${t.id}</div>` + body + (here ? `<div class="mt-you">▶ YOU</div>` : '');
+    grid.appendChild(cell);
+  });
+
+  // Center of the loop: where you are + what's coming up next (spans the hollow interior).
+  if (L.center) {
+    const center = document.createElement('div');
+    center.className = 'map-center';
+    center.style.gridRow = `2 / ${L.center.rowEnd}`;
+    center.style.gridColumn = `2 / ${L.center.colEnd}`;
+    if (you && board[you.position]) {
+      const at = board[you.position];
+      const next = board[(you.position + 1) % board.length];
+      const lbl = (t) => `${_TILE_EMOJI[t.type] || ''} ${t.label || t.type}`;
+      center.innerHTML =
+        `<img src="${you.profileImage || 'assets/avatar-fallback.svg'}" alt="" />` +
+        `<div class="mc-name">${you.displayName}</div>` +
+        `<div class="mc-here">You're on ${lbl(at)} (#${you.position})</div>` +
+        `<div class="mc-next">Next: ${lbl(next)}</div>`;
+    } else {
+      center.innerHTML = `<div class="mc-name">🎲 Dandeloria</div>` +
+        `<div class="mc-here">Roll to move around the board!</div>`;
+    }
+    grid.appendChild(center);
+  }
+
+  _popShow(document.getElementById('map-panel'), holdMs);
+}
+
+// !rules — a tile guide: one row per tile type (icon + name + a one-glance blurb) so a
+// viewer who opens it instantly knows what each board tile does. Colors/values mirror the
+// board (game.ts) and the live tunables so the text never drifts.
+function showRulesInfo(msg, holdMs) {
+  const r = msg.rules || {};
+  const dice = r.propertyDice || 2;
+  const tiles = [
+    ['🏁', '#EDE2C4', 'START',   `Pass it for salary (${r.salaryBase}+, more each lap). Land exactly on it → +${r.startLandBonus || 50}% bonus!`],
+    ['🪙', '#BFE6DC', 'Coin',    `Land here for free coins.`],
+    ['💎', '#A6DCF0', 'Bonus',   `A bigger coin reward.`],
+    ['💸', '#E6C5D5', 'Tax',     `Pay a fee — it feeds the 💰 Jackpot.`],
+    ['🩷', '#DDA9C0', 'Tax -%',  `Loses ${r.taxPercent || 25}% of your coins — hurts the rich most.`],
+    ['🎴', '#CDE7FF', 'Booster', `Win cards that auto-boost your coins.`],
+    ['🎲', '#ABD7E8', 'Die +1',  `Free extra die — roll again!`],
+    ['🏠', '#C4CDEE', 'House',   `Build it; visitors pay ${r.houseRentPercent}% rent (roll 6 = steal). Land on YOUR own → Dice ×${dice}!`],
+    ['☕', '#E8D8B0', 'Cafe',    `Build it; passers-by pay you a coffee toll. Land on it to take over. Your own → Dice ×${dice}!`],
+    ['⚔️', '#E3ABC0', 'Duel',    `Battle a rival — win to steal 25% of their coins.`],
+    ['❓', '#D4C5F0', 'Gamble',  `Risk your coins for a big swing (min win ${r.gambleMinGain}).`],
+    ['💰', '#F0D88C', 'Jackpot', `Win the whole hidden pot!`],
+  ];
+  document.getElementById('rules-body').innerHTML = tiles.map(([icon, color, name, desc]) =>
+    `<div class="rule-tile">` +
+      `<span class="rule-icon" style="background:${color}">${icon}</span>` +
+      `<span class="rule-text"><b>${name}</b> — ${desc}</span>` +
+    `</div>`
+  ).join('');
+  _popShow(document.getElementById('rules-panel'), holdMs);
+}
+
+// Replace the local house-ownership map from a fresh `state` broadcast.
+function syncHouses(houses) {
+  if (typeof HOUSES !== 'object') return;
+  for (const k of Object.keys(HOUSES)) delete HOUSES[k];
+  (houses || []).forEach((h) => { HOUSES[h.tileId] = h.owner; });
 }
 
 // ── Animation queue ───────────────────────────────────────────────────────────
@@ -129,10 +469,15 @@ function processNext() {
 // ── Roll wrapper: first-timer welcome → the roll → any passing-START pack ──────
 async function animateRollEvent(event) {
   if (event.welcome) await animateWelcome(event);
-  await animateRollCore(event);
-  if (event.startPack && event.startPack.cards && event.startPack.cards.length) {
+  const hasStartPack = !!(event.startPack && event.startPack.cards && event.startPack.cards.length);
+  // When a pass-START pack follows, keep the board + character ON SCREEN through the roll
+  // (skip the roll's own panel-hide), open the pack, THEN slide the panel away.
+  await animateRollCore(event, { keepPanel: hasStartPack });
+  if (hasStartPack) {
     await sleep(350);
-    await animateBoosterOpen(event.startPack);
+    await animateBoosterOpen(event.startPack, { displayName: event.displayName, profileImage: event.profileImage, twitchId: event.twitchId });
+    document.getElementById('roll-panel').classList.remove('visible');
+    await sleep(600);
   }
 }
 
@@ -155,8 +500,9 @@ async function animateWelcome(event) {
   // Set up the panel with the character standing on START.
   document.getElementById('strip-avatar').src = profileImage || '';
   applyRankGlow(event.twitchId); // new viewer won't be Top 5, but this clears any stale glow
-  document.getElementById('strip-username').textContent = displayName;
+  setStripName(displayName, event.twitchId);
   document.getElementById('strip-dice').classList.add('hidden');
+  document.getElementById('strip-coins').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
   hideEffectResult();
   buildTileStrip(0, 0); // 3-tile strip centred on START (… 23 · START · 1 …)
@@ -184,11 +530,11 @@ async function animateWelcome(event) {
   popBadge('strip-dice', `🎲 +${welcome.dice} dice!`);
   await sleep(1900);
 
-  // Slide the panel away, then open the welcome pack.
+  // Keep the board + character on screen THROUGH the pack reveal, then slide away only
+  // after the cards have faded — so the panel never drops out before the pack opens.
+  if (welcome.booster) await animateBoosterOpen(welcome.booster, { displayName, profileImage, twitchId: event.twitchId });
   document.getElementById('roll-panel').classList.remove('visible');
   await sleep(450);
-  if (welcome.booster) await animateBoosterOpen(welcome.booster);
-  await sleep(250);
 }
 
 // ── Full roll animation sequence ──────────────────────────────────────────────
@@ -204,14 +550,15 @@ function refreshTokenRankGlow() {
   if (wrap) wrap.classList.toggle('gold-rank', isTopRank(_stripTwitchId));
 }
 
-async function animateRollCore(event) {
+async function animateRollCore(event, opts = {}) {
   const { displayName, profileImage, dice, fromTile, toTile, effect, passedStart } = event;
 
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
   applyRankGlow(event.twitchId); // Top-5-this-week → gold shimmer frame on the token
-  document.getElementById('strip-username').textContent = displayName;
+  setStripName(displayName, event.twitchId);
   document.getElementById('strip-dice').classList.add('hidden');
+  document.getElementById('strip-coins').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
   hideEffectResult();
   buildTileStrip(fromTile, toTile);
@@ -265,6 +612,8 @@ async function animateRollCore(event) {
     const spent = event.extraRoll ? Math.max(0, event.newDice - 1) : event.newDice;
     popBadge('strip-dice', `🎲 ${spent} left`);
   }
+  // This week's coins, shown just above the dice-left badge (stays until the panel hides).
+  showWeeklyCoins(event);
 
   // On a house BUILD, the empty "for sale" plot stays visible while the character
   // rolls toward it, then is cleared the instant the landing tile is revealed —
@@ -277,168 +626,263 @@ async function animateRollCore(event) {
     }
   };
 
-  await new Promise(resolve => {
-    hopTokenAcrossStrip(positions, fromIdx, toIdx, null, async () => {
-      if (passedStart) { showToast(`${displayName} passed START — collected 💰100 salary!`); playLapComplete(); }
+  // Some tiles the move PASSES OVER are "events" the character STOPS for on the way: passing
+  // START (collect salary, money up) and passing an owned cafe (pay the toll, money down).
+  // We hop segment-by-segment, play each stop, then carry on to the landing tile.
+  const hopSeg = (from, to) => new Promise((res) =>
+    hopTokenAcrossStrip(positions, from, to, null, res, onHopReveal));
+  const sz = (typeof BOARD_SIZE === 'number') ? BOARD_SIZE : 24;
+  const stops = [];
+  // Passing START (not landing on it → toTile !== 0): collect salary.
+  if (event.passedStart && event.toTile !== 0 && typeof event.salary === 'number' && event.salary > 0) {
+    const startIdx = (sz - (event.fromTile % sz)) % sz; // strip index of board tile 0
+    if (startIdx > fromIdx && startIdx < toIdx) stops.push({ idx: startIdx, kind: 'start' });
+  }
+  // Passing an owned cafe: pay the toll.
+  if (event.cafeToll) {
+    const cafeIdx = (event.cafeToll.tileId - event.fromTile + sz) % sz;
+    if (cafeIdx > fromIdx && cafeIdx < toIdx) stops.push({ idx: cafeIdx, kind: 'cafe' });
+  }
+  stops.sort((a, b) => a.idx - b.idx);
 
-      // Booster tile: show the tile result briefly, then hand off to the pack-rip reveal.
-      if (effect.type === 'booster' && event.booster) {
-        playTileEffect('booster');
-        showEffectResult(effect);
-        await sleep(900);
-        document.getElementById('roll-panel').classList.remove('visible');
-        await sleep(450);
-        await animateBoosterOpen(event.booster);
-        resolve();
-        return;
-      }
+  let weeklyRunning = (typeof event.weeklyCoinsBefore === 'number') ? event.weeklyCoinsBefore : null;
+  let cursor = fromIdx;
+  for (const stop of stops) {
+    await hopSeg(cursor, stop.idx);
+    if (stop.kind === 'start') {
+      if (weeklyRunning != null) weeklyRunning += (event.salary || 0);
+      await animateStartPass(event.salary || 0, weeklyRunning);
+    } else {
+      if (weeklyRunning != null) weeklyRunning = Math.max(0, weeklyRunning - (event.cafeToll.amount || 0));
+      if (typeof animateCafeToll === 'function') await animateCafeToll(event.cafeToll, weeklyRunning);
+    }
+    cursor = stop.idx;
+  }
+  await hopSeg(cursor, toIdx);
+  await playLandingEffect(event, displayName, profileImage, effect, toIdx, passedStart, opts);
+}
 
-      // Duel tile: show "⚔️ Duel!", then the head-to-head dice-off.
-      if (effect.type === 'duel' && event.duel) {
-        playTileEffect('duel');
-        showEffectResult(effect);
-        await sleep(800);
-        document.getElementById('roll-panel').classList.remove('visible');
-        await sleep(450);
-        if (event.duel.skipped) showToast(`${displayName} found no rivals to duel!`);
-        else {
-          // The card activates only AFTER the duel's 2nd phase resolves (loser faded,
-          // winner centred + crowned) — fired from animateDuel's onResolved hook so it
-          // flies in over the held result screen, never before there's a winner.
-          const onDuelResolved = () => {
-            if (event.duel.defenderCard) animateCardActivation(event.duel.defenderCard);
-            else if (event.cardActivation) animateCardActivation(event.cardActivation, event.duel.amount || 0);
-          };
-          // A gain card (not the defender's ⚔️) will show the stolen amount, so the duel
-          // banner drops the "💰X" to avoid showing it twice.
-          const duelGainCard = !!event.cardActivation && !event.duel.defenderCard;
-          await animateDuel(event.duel, displayName, profileImage, onDuelResolved, duelGainCard);
-          if (event.duel.defenderProtected) {
-            const d = event.duel.defenderProtected;
-            showToast(`${d.icon} ${event.duel.opponent.displayName}'s ${d.name} repelled the duel!`);
-          }
-        }
-        resolve();
-        return;
-      }
+// Passing START: stop on the tile, collect salary (money up + coins + lap fanfare), then
+// the badge slot-rolls to `weeklyTarget`. The character carries on right after.
+async function animateStartPass(salary, weeklyTarget) {
+  if (typeof playLapComplete === 'function') playLapComplete();
+  await sleep(320); // brief beat standing on START
+  if (typeof showEffectResult === 'function') {
+    showEffectResult({ type: 'start', message: `🏁 Passed START — +💰${salary} salary!` });
+  }
+  if (typeof triggerCoinParticles === 'function') triggerCoinParticles({ type: 'start', coins: salary });
+  if (typeof animateWeeklyCoinsTo === 'function' && typeof weeklyTarget === 'number') animateWeeklyCoinsTo(weeklyTarget);
+  await sleep(900); // short — walk on after the salary registers
+  if (typeof hideEffectResult === 'function') hideEffectResult();
+}
 
-      // House tile: stays on the roll panel (no separate screen). The house is
-      // built / paid / stolen right behind the tile the character landed on.
-      if (effect.type === 'house' && event.house) {
-        playTileEffect('house');
-        // rent/steal = a VISITOR rolls a die first, so only show a neutral intro here;
-        // animateHouseOnStrip reveals the outcome (red rent / steal) AFTER the die lands.
-        const act = event.house.action;
-        if (act === 'rent' || act === 'steal') {
-          // Name the OWNER being visited: for a steal that's the old owner (the thief
-          // is event.house.owner); for rent it's the owner.
-          const owner = act === 'steal' ? event.house.oldOwner : event.house.owner;
-          showEffectResult({ type: 'house', message: `🏠 ${(owner && owner.displayName) || 'Someone'}'s house — roll!` });
-        } else if (!(act === 'collect' && event.cardActivation)) {
-          // collect/build intro — skip the money line when a card will show the amount.
-          showEffectResult({ type: 'house', message: houseMessage(event.house) });
-        }
-        const tileEl = document.querySelectorAll('.strip-tile')[toIdx];
-        const houseOrigin = tileEl ? (() => { const r = tileEl.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })() : null;
-        // 🗝️ override clash: the 🏡 protect card flies out of the house and shatters, then
-        // the 🗝️ steal card flies from the character — BEFORE the house changes hands.
-        if (act === 'steal' && event.house.stealCard) {
-          await animateEventCardClash(event.house.stealCard, event.house.brokeCard, houseOrigin);
-        }
-        // Collect has NO 2nd phase → the gain card flies WITH the coin shower (looks good).
-        let collectCardP = null;
-        if (event.cardActivation && act === 'collect') {
-          collectCardP = animateCardActivation(event.cardActivation, event.house.amount || 0);
-        }
-        // Pay Rent has a 2nd phase (die): the loss card activates the instant the rent
-        // is settled — fired from animateHouseOnStrip's onPay hook so it flies WITH the
-        // coin-loss animation (or immediately, with no wait, when the loss was blocked).
-        const onRentPay = (event.cardActivation && act === 'rent')
-          ? () => animateCardActivation(event.cardActivation, -(event.house.amount || 0))
-          : null;
-        // Suppress the in-strip money text whenever a card will show the amount itself.
-        await animateHouseOnStrip(event.house, tileEl, displayName, !!event.cardActivation, onRentPay);
-        // 🏡 won (blocked a die-6): show it defending — flies out of the house, no break.
-        if (act === 'rent' && event.house.protectCard) {
-          await animateProtectActivate(event.house.protectCard, houseOrigin);
-        }
-        if (collectCardP) await collectCardP;
-        // Event-card callouts.
-        if (event.house.forcedBy) showToast(`${event.house.forcedBy.icon} ${event.house.forcedBy.name} — guaranteed steal!`);
-        if (event.house.blockedBy) showToast(`${event.house.blockedBy.icon} ${event.house.owner.displayName}'s ${event.house.blockedBy.name} blocked the steal!`);
-        setTimeout(() => {
-          document.getElementById('roll-panel').classList.remove('visible');
-          setTimeout(resolve, 600);
-        }, 1400);
-        return;
-      }
+// ── Shared landing renderer ───────────────────────────────────────────────────
+// Once the token has hopped onto its destination tile, play that tile's outcome:
+// booster reveal / duel / house / gamble / jackpot / plain effect. Shared by a normal
+// roll AND a successful jailbreak, so an escaped player's landed tile always resolves.
+// Resolves once the roll panel has been hidden again.
+async function playLandingEffect(event, displayName, profileImage, effect, toIdx, passedStart, opts = {}) {
+  // Salary for PASSING START is shown mid-hop (animateStartPass). LANDING exactly on START
+  // (toTile === 0, the bullseye) is the destination — the 'start' tile branch below shows
+  // the bonus amount; just play the lap fanfare here.
+  if (passedStart && event.toTile === 0) playLapComplete();
 
-      // Gamble tile: land on "?", then a SECOND die is thrown — win/lose a % of your coins.
-      if (effect.type === 'gamble' && event.gamble) {
-        playTileEffect('gamble');
-        showEffectResult({ type: 'gamble', message: '🎲 Gamble!' });
-        await sleep(700);
-        // Throw the gamble die above the character (reuse the move-die machinery).
-        spawnDice();
-        await sleep(380);
-        startDiceSpin();
-        await sleep(1400);
-        playDieHit();
-        landDice(event.gamble.die);
-        await sleep(300);
-        popBadge('strip-rolled', `🎲 Rolled ${event.gamble.die}`);
-        await sleep(1100);
-        document.getElementById('dice-wrap').classList.add('hidden');
-        document.getElementById('strip-rolled').classList.add('hidden');
-        // Resolve: green win / red loss / neutral.
-        const g = event.gamble;
-        const outType = g.amount > 0 ? 'bonus' : g.amount < 0 ? 'tax' : 'gamble';
-        playTileEffect(outType);
-        // Skip the bottom outcome text when a card will show the amount itself.
-        if (!event.cardActivation) showEffectResult({ type: outType, message: g.message });
-        triggerCoinParticles({ type: outType, coins: g.amount });
-        // A coin card adjusted the gamble: activate it (flies from character → left).
-        if (event.cardActivation) await animateCardActivation(event.cardActivation, g.amount);
-        setTimeout(() => {
-          document.getElementById('roll-panel').classList.remove('visible');
-          setTimeout(resolve, 600);
-        }, 2400);
-        return;
-      }
+  // Booster tile: show the tile result briefly, then the pack-rip reveal. Keep the
+  // character + tiles ON SCREEN through the reveal (the reveal docks in the LEFT column
+  // over a transparent backdrop), and label the pack with whose it is — so viewers can
+  // see who pulled the cards. Hide the panel only AFTER the cards are gone.
+  if (effect.type === 'booster' && event.booster) {
+    playTileEffect('booster');
+    showEffectResult(effect);
+    await sleep(900);
+    await animateBoosterOpen(event.booster, { displayName, profileImage, twitchId: event.twitchId });
+    bumpWeekly(event); // covers any salary gained when this booster came from passing START
+    if (!opts.keepPanel) {
+      document.getElementById('roll-panel').classList.remove('visible');
+      await sleep(600);
+    }
+    return;
+  }
 
-      // Jackpot tile: win the whole hidden pot — money bag burst + coin rain.
-      if (effect.type === 'jackpot' && event.jackpot) {
-        // A gain card boosted the pot: activate it CONCURRENTLY with the coin rain
-        // (and suppress the duplicate "JACKPOT! +N" text — the card shows the amount).
-        const jpCardP = event.cardActivation ? animateCardActivation(event.cardActivation, event.jackpot.amount) : null;
-        await animateJackpot(event.jackpot, displayName, !!event.cardActivation);
-        if (jpCardP) await jpCardP;
-        document.getElementById('roll-panel').classList.remove('visible');
-        setTimeout(resolve, 600);
-        return;
+  // Duel tile: show "⚔️ Duel!", then the head-to-head dice-off.
+  if (effect.type === 'duel' && event.duel) {
+    playTileEffect('duel');
+    showEffectResult(effect);
+    await sleep(800);
+    document.getElementById('roll-panel').classList.remove('visible');
+    await sleep(450);
+    if (event.duel.skipped) showToast(`${displayName} found no rivals to duel!`);
+    else {
+      // The card activates only AFTER the duel's 2nd phase resolves (loser faded,
+      // winner centred + crowned) — fired from animateDuel's onResolved hook so it
+      // flies in over the held result screen, never before there's a winner.
+      const onDuelResolved = () => {
+        if (event.duel.defenderCard) animateCardActivation(event.duel.defenderCard);
+        else if (event.cardActivation) animateCardActivation(event.cardActivation, event.duel.amount || 0);
+      };
+      // A gain card (not the defender's ⚔️) will show the stolen amount, so the duel
+      // banner drops the "💰X" to avoid showing it twice.
+      const duelGainCard = !!event.cardActivation && !event.duel.defenderCard;
+      await animateDuel(event.duel, displayName, profileImage, onDuelResolved, duelGainCard);
+      if (event.duel.defenderProtected) {
+        const d = event.duel.defenderProtected;
+        showToast(`${d.icon} ${event.duel.opponent.displayName}'s ${d.name} repelled the duel!`);
       }
+    }
+    return;
+  }
 
-      playTileEffect(effect.type);
-      // On a card activation the coin number rides on the card itself (no bottom number);
-      // otherwise the effect/number shows at the bottom as usual.
-      if (event.cardActivation) {
-        const amt = (event.effect && typeof event.effect.coins === 'number') ? event.effect.coins : null;
-        animateCardActivation(event.cardActivation, amt);
-      } else {
-        showEffectResult(effect);
-      }
-      triggerCoinParticles(effect);
-      // A +1 (roll-again) tile returns the die — now the counter ticks back up.
-      if (event.extraRoll && typeof event.newDice === 'number') {
-        popBadge('strip-dice', `🎲 ${event.newDice} left`);
-      }
+  // House tile: stays on the roll panel (no separate screen). The house is
+  // built / paid / stolen right behind the tile the character landed on.
+  if (effect.type === 'house' && event.house) {
+    playTileEffect('house');
+    // rent/steal = a VISITOR rolls a die first, so only show a neutral intro here;
+    // animateHouseOnStrip reveals the outcome (red rent / steal) AFTER the die lands.
+    const act = event.house.action;
+    if (act === 'rent' || act === 'steal') {
+      // Name the OWNER being visited: for a steal that's the old owner (the thief
+      // is event.house.owner); for rent it's the owner.
+      const owner = act === 'steal' ? event.house.oldOwner : event.house.owner;
+      showEffectResult({ type: 'house', message: `🏠 ${(owner && owner.displayName) || 'Someone'}'s house — roll!` });
+    } else {
+      // build intro / collect (= "free die on your own house") intro.
+      showEffectResult({ type: 'house', message: houseMessage(event.house) });
+    }
+    const tileEl = document.querySelectorAll('.strip-tile')[toIdx];
+    const houseOrigin = tileEl ? (() => { const r = tileEl.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })() : null;
+    // 🗝️ override clash: the 🏡 protect card flies out of the house and shatters, then
+    // the 🗝️ steal card flies from the character — BEFORE the house changes hands.
+    if (act === 'steal' && event.house.stealCard) {
+      await animateEventCardClash(event.house.stealCard, event.house.brokeCard, houseOrigin);
+    }
+    // Pay Rent has a 2nd phase (die): the loss card activates the instant the rent
+    // is settled — fired from animateHouseOnStrip's onPay hook so it flies WITH the
+    // coin-loss animation (or immediately, with no wait, when the loss was blocked).
+    const onRentPay = (event.cardActivation && act === 'rent')
+      ? () => animateCardActivation(event.cardActivation, -(event.house.amount || 0))
+      : null;
+    // Suppress the in-strip money text whenever a card will show the amount itself.
+    // `newDice` lets the collect branch bump the dice-left badge after the free die drops.
+    await animateHouseOnStrip(event.house, tileEl, displayName, !!event.cardActivation, onRentPay, event.newDice);
+    // 🏡 won (blocked a die-6): show it defending — flies out of the house, no break.
+    if (act === 'rent' && event.house.protectCard) {
+      await animateProtectActivate(event.house.protectCard, houseOrigin);
+    }
+    // Event-card callouts.
+    if (event.house.forcedBy) showToast(`${event.house.forcedBy.icon} ${event.house.forcedBy.name} — guaranteed steal!`);
+    if (event.house.blockedBy) showToast(`${event.house.blockedBy.icon} ${event.house.owner.displayName}'s ${event.house.blockedBy.name} blocked the steal!`);
+    bumpWeekly(event); // roll the badge to the post-rent/collect/steal balance
+    await sleep(1400);
+    if (!opts.keepPanel) {
+      document.getElementById('roll-panel').classList.remove('visible');
+      await sleep(600);
+    }
+    return;
+  }
 
-      setTimeout(() => {
-        document.getElementById('roll-panel').classList.remove('visible');
-        setTimeout(resolve, 600);
-      }, 2400);
-    }, onHopReveal);
-  });
+  // Cafe tile: build (unowned, storefront assembles) / free die (your own) / seize
+  // (someone else's) / protected (🏡 keeps the owner). The pass-by TOLL is handled mid-hop.
+  if (effect.type === 'cafe' && event.cafe) {
+    playTileEffect('cafe');
+    const tileEl = document.querySelectorAll('.strip-tile')[toIdx];
+    const cafeOrigin = tileEl ? (() => { const r = tileEl.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })() : null;
+    if (typeof cafeMessage === 'function') showEffectResult({ type: 'cafe', message: cafeMessage(event.cafe) });
+    // 🗝️ override clash: the 🏡 protect card shatters first (the shield failed), THEN the 🗝️
+    // key card flies in NON-blocking while the cafe is torn down + rebuilt for the thief — so
+    // the rebuild starts as the key appears/fades (no long wait for the card to fully clear).
+    if (event.cafe.action === 'steal' && event.cafe.stealCard) {
+      if (event.cafe.brokeCard && typeof animateProtectShatter === 'function') {
+        await animateProtectShatter(event.cafe.brokeCard, cafeOrigin);
+      }
+      if (typeof animateCardActivation === 'function') animateCardActivation(event.cafe.stealCard); // fades concurrently
+    }
+    if (typeof animateCafeOnStrip === 'function') await animateCafeOnStrip(event.cafe, tileEl, event.newDice);
+    // 🏡 defended (blocked a plain steal): show it flying out, no break.
+    if (event.cafe.action === 'protected' && event.cafe.protectCard && typeof animateProtectActivate === 'function') {
+      await animateProtectActivate(event.cafe.protectCard, cafeOrigin);
+    }
+    if (event.cafe.forcedBy) showToast(`${event.cafe.forcedBy.icon} ${event.cafe.forcedBy.name} — took the cafe anyway!`);
+    if (event.cafe.blockedBy) showToast(`${event.cafe.blockedBy.icon} ${event.cafe.owner.displayName}'s ${event.cafe.blockedBy.name} kept the cafe!`);
+    bumpWeekly(event);
+    await sleep(1200);
+    if (!opts.keepPanel) {
+      document.getElementById('roll-panel').classList.remove('visible');
+      await sleep(600);
+    }
+    return;
+  }
+
+  // Gamble tile: land on "?", then a SECOND die is thrown — win/lose a % of your coins.
+  if (effect.type === 'gamble' && event.gamble) {
+    playTileEffect('gamble');
+    showEffectResult({ type: 'gamble', message: '🎲 Gamble!' });
+    await sleep(700);
+    // Throw the gamble die above the character (reuse the move-die machinery).
+    spawnDice();
+    await sleep(380);
+    startDiceSpin();
+    await sleep(1400);
+    playDieHit();
+    landDice(event.gamble.die);
+    await sleep(300);
+    popBadge('strip-rolled', `🎲 Rolled ${event.gamble.die}`);
+    await sleep(1100);
+    document.getElementById('dice-wrap').classList.add('hidden');
+    document.getElementById('strip-rolled').classList.add('hidden');
+    // Resolve: green win / red loss / neutral.
+    const g = event.gamble;
+    const outType = g.amount > 0 ? 'bonus' : g.amount < 0 ? 'tax' : 'gamble';
+    playTileEffect(outType);
+    // Skip the bottom outcome text when a card will show the amount itself.
+    if (!event.cardActivation) showEffectResult({ type: outType, message: g.message });
+    triggerCoinParticles({ type: outType, coins: g.amount });
+    bumpWeekly(event); // slot-roll the badge in sync with the gamble win/bust
+    // A coin card adjusted the gamble: activate it (flies from character → left).
+    if (event.cardActivation) await animateCardActivation(event.cardActivation, g.amount);
+    await sleep(2400);
+    if (!opts.keepPanel) {
+      document.getElementById('roll-panel').classList.remove('visible');
+      await sleep(600);
+    }
+    return;
+  }
+
+  // Jackpot tile: win the whole hidden pot — money bag burst + coin rain.
+  if (effect.type === 'jackpot' && event.jackpot) {
+    // A gain card boosted the pot: activate it CONCURRENTLY with the coin rain
+    // (and suppress the duplicate "JACKPOT! +N" text — the card shows the amount).
+    const jpCardP = event.cardActivation ? animateCardActivation(event.cardActivation, event.jackpot.amount) : null;
+    await animateJackpot(event.jackpot, displayName, !!event.cardActivation);
+    bumpWeekly(event); // roll the badge up by the whole pot
+    if (jpCardP) await jpCardP;
+    if (!opts.keepPanel) {
+      document.getElementById('roll-panel').classList.remove('visible');
+      await sleep(600);
+    }
+    return;
+  }
+
+  // Plain tile (coin / tax / bonus / skip / roll-again / start).
+  playTileEffect(effect.type);
+  // On a card activation the coin number rides on the card itself (no bottom number);
+  // otherwise the effect/number shows at the bottom as usual.
+  if (event.cardActivation) {
+    const amt = (event.effect && typeof event.effect.coins === 'number') ? event.effect.coins : null;
+    animateCardActivation(event.cardActivation, amt);
+  } else {
+    showEffectResult(effect);
+  }
+  triggerCoinParticles(effect);
+  bumpWeekly(event); // slot-roll the badge in sync with the +/- coin reveal
+  // A +1 (roll-again) tile returns the die — now the counter ticks back up.
+  if (event.extraRoll && typeof event.newDice === 'number') {
+    popBadge('strip-dice', `🎲 ${event.newDice} left`);
+  }
+  await sleep(2400);
+  if (!opts.keepPanel) {
+    document.getElementById('roll-panel').classList.remove('visible');
+    await sleep(600);
+  }
 }
 
 // ── Skip animation: character is shown, then jailed ──────────────────────────
@@ -448,8 +892,9 @@ async function animateSkipEvent(event) {
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
   applyRankGlow(event.twitchId);
-  document.getElementById('strip-username').textContent = displayName;
+  setStripName(displayName, event.twitchId);
   document.getElementById('strip-dice').classList.add('hidden');
+  document.getElementById('strip-coins').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
   hideEffectResult();
 
@@ -491,8 +936,9 @@ async function animateJailAttempt(event) {
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
   applyRankGlow(event.twitchId);
-  document.getElementById('strip-username').textContent = displayName;
+  setStripName(displayName, event.twitchId);
   document.getElementById('strip-dice').classList.add('hidden');
+  document.getElementById('strip-coins').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
   hideEffectResult();
   buildTileStrip(fromTile, toTile);
@@ -531,17 +977,29 @@ async function animateJailAttempt(event) {
     await sleep(2000);
     clearJailBars();
   } else {
-    // 4–5 → move 2; 6 → jailbreak, move 6 (sparkle + bigger sound)
+    // 4–5 → move 2; 6 → jailbreak, move 6 (sparkle + bigger sound).
     if (escapeDie === 6) { playLapComplete(); sparkleBurstAt(document.getElementById('strip-token')); }
     else { playBonus(); }
+    // Jailbreak flavour, then hop to the landed tile and resolve its effect through the
+    // SAME pipeline as a normal roll — so coins/booster/duel/house/gamble/jackpot fire.
+    showToast(escapeDie === 6 ? `🔓 ${displayName} broke out — moved 6!` : `🔓 ${displayName} escaped — moved 2!`);
+    if (typeof newDice === 'number') popBadge('strip-dice', `🎲 ${newDice} left`);
+    showWeeklyCoins(event);
+    const effect = event.effect || { type: 'bonus', message: '🔓 Escaped!' };
+    // Clear a house "for sale" plot the instant the build tile is revealed (matches the roll).
+    const onHopReveal = (current) => {
+      if (current === toIdx && effect.type === 'house' && event.house && event.house.action === 'build') {
+        const landingTile = document.querySelectorAll('.strip-tile')[toIdx];
+        landingTile?.parentElement?.querySelector('.tile-plot')?.remove();
+      }
+    };
     await new Promise(resolve => {
-      hopTokenAcrossStrip(positions, fromIdx, toIdx, null, () => {
-        if (passedStart) { showToast(`${displayName} passed START — collected 💰100 salary!`); playLapComplete(); }
-        showEffectResult({ type: 'bonus', message: escapeDie === 6 ? '🔓 Jailbreak! Moved 6!' : '🔓 Escaped! Moved 2!' });
-        if (typeof newDice === 'number') popBadge('strip-dice', `🎲 ${newDice} left`);
-        setTimeout(resolve, 1900);
-      });
+      hopTokenAcrossStrip(positions, fromIdx, toIdx, null, async () => {
+        await playLandingEffect(event, displayName, profileImage, effect, toIdx, passedStart);
+        resolve();
+      }, onHopReveal);
     });
+    return; // playLandingEffect already hid the roll panel
   }
 
   document.getElementById('roll-panel').classList.remove('visible');
