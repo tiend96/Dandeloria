@@ -94,6 +94,7 @@
     <input id="duel-oppskin" type="text" value="capybara" style="width:96px" title="defender skin key" />
     <button class="btn-gold" onclick="duelAnimals(1)">⚔️ Animals: attacker WINS</button>
     <button class="btn-gray" onclick="duelAnimals(0)">🛡️ Animals: defender WINS</button>
+    <button class="btn-purple" onclick="duelAnimalsProtect()">🛡️⚔️ Animals: attacker out-rolls, ⚔️ protect repels (defender wins)</button>
   </div>
   <p class="hint">Forces both duelists to fight as animals (no need to equip) so you can preview the run-in, punch/throw + thrown object, and the loser's hurt→dead. Skin keys are the lowercase animal names (see <code>/api/animals</code>): e.g. bunny, capybara, fox, …</p>
   <div class="row" style="margin-top:8px">
@@ -404,6 +405,13 @@
     const mine = (document.getElementById('duel-myskin').value || 'bunny').trim();
     const opp  = (document.getElementById('duel-oppskin').value || 'capybara').trim();
     duel(win, { myskin: mine, oppskin: opp });
+  }
+  // Both animals, attacker out-rolls but the defender's ⚔️ duel-protect card repels it →
+  // the DEFENDER wins and their protect card activates (no win param, so protect forces it).
+  function duelAnimalsProtect() {
+    const mine = (document.getElementById('duel-myskin').value || 'bunny').trim();
+    const opp  = (document.getElementById('duel-oppskin').value || 'capybara').trim();
+    duel(undefined, { protect: 1, myskin: mine, oppskin: opp });
   }
 
   function house(action, viaCard, activate) {

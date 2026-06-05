@@ -872,10 +872,7 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
       event.duel.attackerRankBefore = event.weeklyRankBefore;
       event.duel.attackerRank = event.weeklyRank;
       await animateDuel(event.duel, displayName, profileImage, onDuelResolved, duelGainCard, atkSkin);
-      if (event.duel.defenderProtected) {
-        const d = event.duel.defenderProtected;
-        showToast(`${d.icon} ${event.duel.opponent.displayName}'s ${d.name} repelled the duel!`);
-      }
+      // (No extra toast here — the duel result banner + the ⚔️ protect card already show it.)
     }
     return;
   }
@@ -887,11 +884,16 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
     // rent/steal = a VISITOR rolls a die first, so only show a neutral intro here;
     // animateHouseOnStrip reveals the outcome (red rent / steal) AFTER the die lands.
     const act = event.house.action;
-    if (act === 'rent' || act === 'steal') {
+    const houseOwner = act === 'steal' ? event.house.oldOwner : event.house.owner;
+    const houseKeyOverride = act === 'steal' && event.house.stealCard && event.house.brokeCard;
+    if (houseKeyOverride) {
+      // 🗝️ override: the owner's 🏡 shield DEFENDS first (read as "protected") — it then gets
+      // slashed away below and only THEN does it say "stole" (in animateHouseOnStrip).
+      showEffectResult({ type: 'house', message: `🏡 ${(houseOwner && houseOwner.displayName) || 'The owner'}'s house is protected!` });
+    } else if (act === 'rent' || act === 'steal') {
       // Name the OWNER being visited: for a steal that's the old owner (the thief
       // is event.house.owner); for rent it's the owner.
-      const owner = act === 'steal' ? event.house.oldOwner : event.house.owner;
-      showEffectResult({ type: 'house', message: `🏠 ${(owner && owner.displayName) || 'Someone'}'s house — roll!` });
+      showEffectResult({ type: 'house', message: `🏠 ${(houseOwner && houseOwner.displayName) || 'Someone'}'s house — roll!` });
     } else {
       // build intro / collect (= "free die on your own house") intro.
       showEffectResult({ type: 'house', message: houseMessage(event.house) });
@@ -941,15 +943,19 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
     playTileEffect('cafe');
     const tileEl = document.querySelectorAll('.strip-tile')[toIdx];
     const cafeOrigin = tileEl ? (() => { const r = tileEl.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })() : null;
-    if (typeof cafeMessage === 'function') showEffectResult({ type: 'cafe', message: cafeMessage(event.cafe) });
-    // 🗝️ override clash: the 🏡 protect card shatters first (the shield failed), THEN the 🗝️
-    // key card flies in NON-blocking while the cafe is torn down + rebuilt for the thief — so
-    // the rebuild starts as the key appears/fades (no long wait for the card to fully clear).
-    if (event.cafe.action === 'steal' && event.cafe.stealCard) {
-      if (event.cafe.brokeCard && typeof animateProtectShatter === 'function') {
-        await animateProtectShatter(event.cafe.brokeCard, cafeOrigin);
-      }
-      if (typeof animateCardActivation === 'function') animateCardActivation(event.cafe.stealCard); // fades concurrently
+    // 🗝️ override clash ORDER: show "protected" first → the 🏡 card flies out + is SLASHED
+    // away → only THEN "took over" + the 🗝️ key card (concurrent with the crumble below). For
+    // a plain steal (no shield), just show the message + crumble.
+    const cafeKeyOverride = event.cafe.action === 'steal' && event.cafe.stealCard && event.cafe.brokeCard;
+    if (cafeKeyOverride) {
+      showEffectResult({ type: 'cafe', message: `🏡 ${(event.cafe.owner && event.cafe.owner.displayName) || 'The owner'}'s cafe is protected!` });
+      if (typeof animateProtectShatter === 'function') await animateProtectShatter(event.cafe.brokeCard, cafeOrigin);
+      if (typeof cafeMessage === 'function') showEffectResult({ type: 'cafe', message: cafeMessage(event.cafe) });
+      if (typeof animateCardActivation === 'function') animateCardActivation(event.cafe.stealCard);
+    } else {
+      if (typeof cafeMessage === 'function') showEffectResult({ type: 'cafe', message: cafeMessage(event.cafe) });
+      // Plain key steal (no shield to break) → the key still flies in, no shatter.
+      if (event.cafe.action === 'steal' && event.cafe.stealCard && typeof animateCardActivation === 'function') animateCardActivation(event.cafe.stealCard);
     }
     if (typeof animateCafeOnStrip === 'function') await animateCafeOnStrip(event.cafe, tileEl, event.newDice);
     // Built → happy hop. (steal's hop + own's hop fire DURING animateCafeOnStrip —

@@ -458,8 +458,8 @@ body {
   background: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(6px);
   border-radius: 28px;
-  padding: 8px 28px;
-  font-size: 28px;
+  padding: 10px 30px;
+  font-size: 38px;
   font-weight: 900;
   color: #fff;
   text-shadow: 0 2px 8px rgba(0,0,0,0.8);
