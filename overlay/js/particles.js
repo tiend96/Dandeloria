@@ -1,9 +1,13 @@
 // ── Coin particles ────────────────────────────────────────────────────────────
 
 function getCharacterCenter() {
+  // Anchor to the AVATAR/body (which sits just above the tile), not the whole token box —
+  // the box also spans the name row (and, for an animal skin, the tall sprite) above the
+  // body, which pushed coins/dice too high. The body anchor keeps them low on every tile.
   const token = document.getElementById('strip-token');
+  const body  = document.getElementById('strip-avatar-wrap') || token;
   const area  = document.getElementById('strip-area');
-  const tr = token.getBoundingClientRect();
+  const tr = body.getBoundingClientRect();
   const ar = area.getBoundingClientRect();
   // Coins are appended INTO strip-area (which is CSS-scaled) — convert the scaled screen
   // delta back to the panel's local space so they land on the character.
@@ -117,6 +121,10 @@ function spawnDieDrop(label = '+1') {
     { transform: `translate(-50%, calc(-50% + ${dy + 6}px)) rotate(${rotation}deg) scale(1.12, 0.86)`, offset: 0.9 },
     { transform: `translate(-50%, calc(-50% + ${dy}px)) rotate(${rotation}deg) scale(1)`, offset: 1 },
   ], { duration, easing: GRAVITY, fill: 'forwards' });
+  // After it lands, fade away (it falls BEHIND the character now, so it shouldn't just sit).
+  die.animate([
+    { opacity: 1 }, { opacity: 1, offset: 0.55 }, { opacity: 0 },
+  ], { duration: 620, delay: duration + 250, easing: 'ease-in', fill: 'forwards' });
 
   // "+1" floats up off the die after it lands, then fades
   const plus = document.createElement('div');
@@ -132,7 +140,7 @@ function spawnDieDrop(label = '+1') {
 
   area.appendChild(die);
   area.appendChild(plus);
-  setTimeout(() => die.remove(),  duration + 700);
+  setTimeout(() => die.remove(),  duration + 900); // covers the fade-out
   setTimeout(() => plus.remove(), duration + 950);
 }
 

@@ -8,7 +8,83 @@ const _DICE_FACES = { 1: '⚀', 2: '⚁', 3: '⚂', 4: '⚃', 5: '⚄', 6: '⚅'
 const _dsleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const _rface = () => _DICE_FACES[Math.floor(Math.random() * 6) + 1];
 
-async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWillShow) {
+// One sprite controller per duel side (lazy — AnimalSprite is defined in animals.js,
+// which loads after this file, so we build these on first use, not at parse time).
+let _duelAtkSprite = null, _duelDefSprite = null;
+function _duelSprite(which) {
+  if (typeof AnimalSprite !== 'function') return null;
+  const side = document.getElementById(which === 'atk' ? 'duel-attacker' : 'duel-defender');
+  const el = side && side.querySelector('.duel-animal');
+  if (!el) return null;
+  if (which === 'atk') return (_duelAtkSprite ||= new AnimalSprite(el));
+  return (_duelDefSprite ||= new AnimalSprite(el));
+}
+// Bind a side to an animal skin (or clear it). Returns the live sprite if it has one.
+// When skinned, the round avatar is hidden — so show the profile pic as a small portrait
+// beside the name (like the roll-strip token).
+function _setupDuelAnimal(which, skin, profileImg) {
+  const side = document.getElementById(which === 'atk' ? 'duel-attacker' : 'duel-defender');
+  if (!side) return null;
+  const key = (typeof hasAnimal === 'function' && hasAnimal(skin)) ? skin : null;
+  if (!key) { side.classList.remove('has-animal'); return null; }
+  const sp = _duelSprite(which);
+  if (!sp) { side.classList.remove('has-animal'); return null; }
+  side.classList.add('has-animal');
+  const port = side.querySelector('.duel-portrait');
+  if (port) port.src = profileImg || 'assets/avatar-fallback.svg';
+  sp.stop();
+  sp.setAnimal(key);
+  sp.idle();
+  return sp;
+}
+// One real vertical hop for a duel sprite: the sprite plays its jump clip AND the
+// .duel-animal physically rises + falls (like the roll strip). We use a WAAPI
+// `composite:'add'` translateY so it LAYERS on top of the element's static base transform
+// (the x/y nudge + the attacker's scaleX(-1)) without overwriting it, and reverts cleanly
+// (no fill) so nothing sticks. Returns the sprite-clip promise.
+function _duelHop(sp, side, { fps = 20, height = 84, dur = 560 } = {}) {
+  const el = side && side.querySelector('.duel-animal');
+  if (el && el.animate) {
+    el.animate([
+      { transform: 'translateY(0)',                easing: 'cubic-bezier(0.33,0.66,0.66,1)' }, // up: decelerate
+      { transform: `translateY(${-height}px)`, offset: 0.5, easing: 'cubic-bezier(0.33,0,0.66,0.33)' }, // down: gravity
+      { transform: 'translateY(0)' },
+    ], { duration: dur, composite: 'add' });
+  }
+  return sp ? sp.play('jump', { fps }) : Promise.resolve();
+}
+// Winner's celebration: the same 3-hop cheer as the roll strip — three real hops, then idle.
+function _duelVictoryCheer(sp, side) {
+  if (!sp) return;
+  const hop = () => _duelHop(sp, side, { fps: 22, height: 56, dur: 460 });
+  hop()
+    .then(() => { if (side.classList.contains('winner')) return hop(); })
+    .then(() => { if (side.classList.contains('winner')) return hop(); })
+    .then(() => { if (side.classList.contains('winner')) sp.idle(); });
+}
+// Arc the winner's thrown object (carrot/banana…) from one side to the other.
+function _throwDuelObject(fromSide, toSide, skin) {
+  const a = (typeof animalData === 'function') ? animalData(skin) : null;
+  const url = a && a.thrown;
+  const proj = document.getElementById('duel-projectile');
+  if (!url || !proj || !fromSide || !toSide) return;
+  const f = fromSide.getBoundingClientRect();
+  const t = toSide.getBoundingClientRect();
+  const x0 = f.left + f.width / 2 - 32, y0 = f.top + f.height * 0.4 - 32;
+  const x1 = t.left + t.width / 2 - 32, y1 = t.top + t.height * 0.4 - 32;
+  proj.style.backgroundImage = `url("${url}")`;
+  proj.style.transition = 'none';
+  proj.style.left = x0 + 'px'; proj.style.top = y0 + 'px';
+  proj.style.transform = 'rotate(0deg) scale(0.7)';
+  proj.classList.remove('hidden');
+  void proj.offsetWidth;
+  proj.style.transition = 'left 0.28s linear, top 0.28s cubic-bezier(.3,-0.4,.7,1), transform 0.28s linear';
+  proj.style.left = x1 + 'px'; proj.style.top = y1 + 'px';
+  proj.style.transform = 'rotate(540deg) scale(1)';
+  setTimeout(() => { proj.classList.add('hidden'); }, 320);
+}
+
+async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWillShow, attackerSkin) {
   const overlay = document.getElementById('duel-overlay');
   const atkSide = document.getElementById('duel-attacker');
   const defSide = document.getElementById('duel-defender');
@@ -42,6 +118,11 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
   atkFace.textContent = '🎲';
   defFace.textContent = '🎲';
 
+  // ── Animal sprites: each duelist who picked a !skin fights as their animal (and keeps
+  //    their profile pic as a small portrait beside the name) ──
+  const atkSp = _setupDuelAnimal('atk', attackerSkin, attackerImg);
+  const defSp = _setupDuelAnimal('def', duel.opponentSkin, duel.opponent.profileImage);
+
   // ── Enter (force the entrance to restart every time, not just the first) ──
   overlay.getAnimations().forEach((an) => an.cancel());
   overlay.classList.remove('hidden', 'closing');
@@ -60,6 +141,11 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
   defDie.classList.remove('rolling');
   atkFace.textContent = _DICE_FACES[duel.attackerDie];
   defFace.textContent = _DICE_FACES[duel.defenderDie];
+  // Both characters jump for the die — like movement. Jump SFX plays ONCE (for the pair),
+  // then each settles back to idle.
+  if (typeof playJump === 'function') playJump();
+  _duelHop(atkSp, atkSide).then(() => { if (atkSp) atkSp.idle(); });
+  _duelHop(defSp, defSide).then(() => { if (defSp) defSp.idle(); });
   playDieHit();
   await _dsleep(800);
 
@@ -73,6 +159,7 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
   vs.style.transition = 'opacity 0.2s ease';
   vs.style.opacity = '0';
   playWhoosh();
+  if (atkSp) atkSp.play('run', { loop: true, fps: 16 }); // the attacker charges in
   atkSide.style.transition = 'transform 0.16s ease-in';
   atkSide.style.transform = 'translateX(-40px)';
   await _dsleep(160);
@@ -83,11 +170,20 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
   atkSide.style.transition = 'transform 0.1s ease-out';
   atkSide.style.transform = `translateX(${lungeX}px) scale(1.0)`; // holds at impact (inline)
 
+  // ── The winner throws/punches; the loser is hit (hurt → dead). Projectile arcs across. ──
+  const winnerSp = duel.win ? atkSp : defSp, loserSp = duel.win ? defSp : atkSp;
+  const winnerSide = duel.win ? atkSide : defSide, loserSide = duel.win ? defSide : atkSide;
+  const winnerSkin = duel.win ? attackerSkin : duel.opponentSkin;
+  if (winnerSp) winnerSp.play('throw', { fps: 16 });
+  _throwDuelObject(winnerSide, loserSide, winnerSkin);
+  if (loserSp) loserSp.play('hurt', { fps: 16 });
+
   if (duel.win) {
-    // Defender is knocked back + fades out
+    // Defender is knocked back (animals stay faintly visible so 'dead' reads; else fade out)
     defSide.style.transition = 'transform 0.6s cubic-bezier(.3,0,.7,1), opacity 0.6s ease';
     defSide.style.transform = 'translateX(260px) rotate(16deg)';
-    defSide.style.opacity = '0';
+    defSide.style.opacity = defSp ? '0.92' : '0';
+    if (defSp) setTimeout(() => defSp.play('dead', { fps: 12 }), 420); // knocked out
     await _dsleep(1000); // ~1s standoff before claiming the centre
     // Winner glides to centre FROM the impact point and grows (smoothly, within the
     // 0.6s transition — the result banner is absolutely positioned so it no longer
@@ -96,6 +192,7 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
     atkSide.style.transform = `translateX(${dx / 2}px) scale(1.12)`;
     await _dsleep(430);
     atkSide.classList.add('winner');
+    _duelVictoryCheer(atkSp, atkSide); // 3-hop victory cheer
     crown(atkSide, 'WINNER');
     duelSparkles(atkSide);
     playLapComplete();
@@ -110,13 +207,15 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
     // fades; from here the standoff + glide timing mirrors the win branch exactly.
     atkSide.style.transition = 'transform 0.6s cubic-bezier(.3,0,.7,1), opacity 0.6s ease';
     atkSide.style.transform = 'translateX(-260px) rotate(-16deg)';
-    atkSide.style.opacity = '0';
+    atkSide.style.opacity = atkSp ? '0.92' : '0';
+    if (atkSp) setTimeout(() => atkSp.play('dead', { fps: 12 }), 420); // repelled, knocked out
     await _dsleep(1000); // same standoff as the win branch (repel plays within it)
     // Defender glides to centre and grows (smooth, within the transition)
     defSide.style.transition = 'transform 0.6s cubic-bezier(.2,1.1,.4,1)';
     defSide.style.transform = `translateX(${-dx / 2}px) scale(1.12)`;
     await _dsleep(430);
     defSide.classList.add('winner');
+    _duelVictoryCheer(defSp, defSide); // 3-hop victory cheer
     crown(defSide, 'DEFENDED');
     duelSparkles(defSide);
     playTax();

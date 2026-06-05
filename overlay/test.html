@@ -87,6 +87,15 @@
     <button class="btn-red"   onclick="duel()">⚔️ Duel (random)</button>
   </div>
   <p class="hint">Duel: pulls a random rival from the weekly Top 10 (or a RivalBot if none yet), both roll — attacker must roll higher to steal 25% of the rival's coins.</p>
+  <div class="row" style="margin-top:8px; align-items:center">
+    <span style="opacity:.8">🐾 Both as animals →</span>
+    <input id="duel-myskin"  type="text" value="bunny"    style="width:96px" title="attacker skin key" />
+    <span>vs</span>
+    <input id="duel-oppskin" type="text" value="capybara" style="width:96px" title="defender skin key" />
+    <button class="btn-gold" onclick="duelAnimals(1)">⚔️ Animals: attacker WINS</button>
+    <button class="btn-gray" onclick="duelAnimals(0)">🛡️ Animals: defender WINS</button>
+  </div>
+  <p class="hint">Forces both duelists to fight as animals (no need to equip) so you can preview the run-in, punch/throw + thrown object, and the loser's hurt→dead. Skin keys are the lowercase animal names (see <code>/api/animals</code>): e.g. bunny, capybara, fox, …</p>
   <div class="row" style="margin-top:8px">
     <button class="btn-gold"   onclick="house('build')">🏗️ Build House (own it)</button>
     <button class="btn-green"  onclick="house('collect')">🎲 Land on own House (Dice ×2)</button>
@@ -299,6 +308,19 @@
 <hr>
 
 <div class="section">
+  <h2>Skins / Characters (🐾 !skins)</h2>
+  <div class="row">
+    <button class="btn-purple" onclick="showSkins()">🐾 !skins (chooser)</button>
+    <input id="skin-n" type="number" min="1" max="10" value="1" style="width:64px">
+    <button class="btn-green" onclick="pickSkin()">✅ !skin&lt;N&gt; (equip)</button>
+    <button class="btn-gray"  onclick="clearSkin()">🚫 !skin0 (clear → profile pic)</button>
+  </div>
+  <p class="hint">Pick one of the "naked" Fat Animals as your board character. <strong>!skins</strong> opens the left-docked chooser (idle preview + the <code>!skinN</code> to type under each). <strong>Equip</strong> then <strong>roll</strong> (top of page) to see the animal idle/jump on the strip; <strong>clear</strong> goes back to just the profile picture. Equip a skin then run a <strong>Duel</strong> below to see the punch/throw + hurt/dead. New players have NO animal by default.</p>
+</div>
+
+<hr>
+
+<div class="section">
   <h2>Sound Preview</h2>
   <div class="row">
 <button class="btn-gray" onclick="playJump()">⬆️ Jump</button>
@@ -372,7 +394,16 @@
     if (opts.protect) qs += '&protect=1';
     if (opts.broke) qs += '&broke=1';
     if (opts.activate) qs += `&activate=${opts.activate}`;
+    if (opts.myskin) qs += `&myskin=${encodeURIComponent(opts.myskin)}`;
+    if (opts.oppskin) qs += `&oppskin=${encodeURIComponent(opts.oppskin)}`;
     api(`/api/test/duel?username=${encodeURIComponent(currentUser())}${qs}`);
+  }
+  // Duel with BOTH sides as animals, so you can see attack + defend animations. Reads the
+  // two skin keys from the inputs (defaults bunny vs capybara).
+  function duelAnimals(win) {
+    const mine = (document.getElementById('duel-myskin').value || 'bunny').trim();
+    const opp  = (document.getElementById('duel-oppskin').value || 'capybara').trim();
+    duel(win, { myskin: mine, oppskin: opp });
   }
 
   function house(action, viaCard, activate) {
@@ -483,6 +514,12 @@
   function showHouses() { api('/api/test/houses'); }
   function showMap()    { api(`/api/test/map?username=${encodeURIComponent(currentUser())}`); }
   function showRules()  { api('/api/test/rules'); }
+
+  // Skins / characters (the !skins / !skinN commands)
+  function showSkins()  { api(`/api/test/skins?username=${encodeURIComponent(currentUser())}`); }
+  function setSkin(n)   { api(`/api/test/skin?username=${encodeURIComponent(currentUser())}&n=${n}`); }
+  function pickSkin()   { setSkin(document.getElementById('skin-n').value || 1); }
+  function clearSkin()  { setSkin(0); }
 
   function setVol(v) {
     document.getElementById('vol-label').textContent = Math.round(v * 100) + '%';

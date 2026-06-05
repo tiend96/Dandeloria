@@ -128,8 +128,13 @@ if (!viewerCols.has('watch_progress_minutes')) {
 if (!viewerCols.has('last_watch_poll_at')) {
   db.exec(`ALTER TABLE viewers ADD COLUMN last_watch_poll_at TEXT`);
 }
+// Chosen character skin (a Fat Animal key like 'bunny'). NULL = no animal → profile pic only.
+if (!viewerCols.has('skin')) {
+  db.exec(`ALTER TABLE viewers ADD COLUMN skin TEXT`);
+}
 
 export interface Viewer {
+  skin: string | null;
   twitch_id: string;
   username: string;
   display_name: string;
@@ -269,6 +274,11 @@ export function getOrCreateViewer(
 
 export function getViewer(twitchId: string): Viewer | undefined {
   return stmts.getViewer.get(twitchId) as Viewer | undefined;
+}
+
+/** Set (or clear with null) a viewer's chosen character skin. */
+export function setViewerSkin(twitchId: string, skin: string | null): void {
+  db.prepare(`UPDATE viewers SET skin = @skin WHERE twitch_id = @twitch_id`).run({ twitch_id: twitchId, skin });
 }
 
 export function updateViewerState(

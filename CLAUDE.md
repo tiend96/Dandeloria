@@ -74,18 +74,26 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   - **event** (passive, checked in `processRoll`) — `duel-protect` (3★, you can't lose as duel defender) ·
     `house-protect` (4★, your house can't be stolen by a die-6) · `house-steal` (5★, 🗝️ ALWAYS steals,
     overriding `house-protect`).
+- **`animals.ts`** — scans `overlay/assets/FatAnimals/` once at startup into the **skin manifest**
+  (`getAnimals()`, cached). Each animal uses its first skin's **NUDE** frames (outfits ignored) grouped
+  by animation (`idle`/`throw`/`walk`/`run`/`jumpUp`/`jumpFall`/`jumpThrow`/`hurt`/`hurtDizzy`/`dead`)
+  plus its `thrown` object url (Carrot, Banana…). `canon()` strips leading `NN-` and maps folder→logical
+  anim; frame urls are `encodeURI`'d web paths. `getAnimalByIndex(n)` (1-based, backs `!skinN`),
+  `isAnimalKey()`. Pure FS/data — no DB. See **Skins** below.
 - **`db.ts`** — SQLite schema + prepared statements. Tables: `viewers` (dice are three buckets:
   `daily_dice` + `watch_dice` + one-time `welcome_dice`; plus `welcomed`, `lifetime_earned`,
-  `dice_used`), `auth_tokens`, `viewer_cards`,
+  `dice_used`, `skin` — the chosen Fat Animal key or null), `auth_tokens`, `viewer_cards`,
   `houses` (House Rent ownership keyed by board `tile_id` → owner), `cafes` (Cafe ownership,
   same shape as `houses`), `events` (dashboard activity log — `recordEvent`/`getRecentEvents`),
   `meta` (key/value, e.g.
   `last_daily_grant` / `last_season_reset`). NOTE: `CREATE TABLE IF NOT EXISTS`
   does NOT migrate an existing `data/game.db` — new columns need a guarded `ALTER TABLE ... ADD
-  COLUMN` (there's a `PRAGMA table_info` block near the top that did exactly this for the dice buckets).
+  COLUMN` (there's a `PRAGMA table_info` block near the top that did exactly this for the dice buckets
+  and the `skin` column). `setViewerSkin(twitchId, skin)` persists the chosen animal (null = clear).
 - **`twitch.ts`** — Twurple auth (`RefreshingAuthProvider`) + EventSub WS. Chat commands: `!roll`,
-  `!leaderboard`, `!reset <user>` (broadcaster-only), `!dice`, `!cards`/`!inventory`, `!collection`
-  — each dispatched via a callback threaded in from `server.ts`. Add new commands in
+  `!leaderboard`, `!reset <user>` (broadcaster-only), `!dice`, `!cards`/`!inventory`, `!collection`,
+  `!skins` (open the chooser) + `!skin<N>` / `!skin0`/`!skinoff` (equip/clear an animal)
+  — each dispatched via a callback threaded in from `server.ts` (`onSkins`/`onSetSkin`). Add new commands in
   `onChannelChatMessage` + a new callback param. **Channel-points → roll**: `onChannelRedemptionAdd`
   (all rewards) fires `onRoll` when the reward matches — exact `TWITCH_REWARD_ID` if set, else any
   reward whose title contains `TWITCH_REWARD_TITLE` (default "roll"). `listRewards()` / `createRollReward()`
@@ -144,7 +152,20 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   top→bottom over ~10s so the viewer can read them. Card SFX live here too.
 - **`js/ui.js`** — leaderboard rendering (3 sections: ⭐ This Week `weekly_coins`, 💰 All-Time Money
   `lifetime_earned`, 🎲 All-Time Dice `dice_used` — top 5 each), `showToast`, `showNoDice`.
+- **`js/animals.js`** — the **Fat Animal sprite engine** (loaded before main.js). `loadAnimals()` fetches the
+  `/api/animals` manifest + warms it; `PLAYER_SKINS` maps twitchId→skin (synced from `state` + `skin-set`),
+  `skinFor(twitchId, fallback)` resolves a player's animal (roll payload's `skin` wins, else the map),
+  `animalData`/`hasAnimal`/`preloadFrames`/`framesFor` (`'jump'` = jumpUp+jumpFall). `class AnimalSprite(el)` —
+  one per on-screen character (the roll-strip token + the two duelists); `setAnimal(key)`, `play(name,{loop,fps})`
+  (swaps the el's `background-image` per preloaded frame, a `token` counter supersedes prior plays), `idle()`,
+  `stop()`. See **Skins** below.
 - **`js/duel.js`** — `animateDuel` (attacker charges a Top-10 rival, head-to-head dice-off, winner crowned).
+  When a duelist picked a `!skin`, that side fights as its **animal** (`_setupDuelAnimal` toggles `.has-animal`
+  → hides the round avatar, shows the `.duel-animal` sprite; the defender is mirrored): the attacker **runs**
+  in, the **winner** plays `throw` (+ the animal's `thrown` object arcs across via `_throwDuelObject`) then a
+  **victory jump** on the crown, the **loser** plays `hurt` → `dead` (knocked off, left faintly visible). Sides
+  without a skin keep the round avatar. The attacker's skin is passed in (`attackerSkin`); the rival's rides the
+  duel payload as `opponentSkin`. Defender is mirrored (`scaleX(-1)`) only via CSS; the `#duel-attacker` is too.
 - **`js/house.js`** — House Rent (all inline on the roll strip — no separate screen): `HOUSES`
   ownership map, `buildHouseEl` (the detailed CSS house — roof/windows/door/chimney), `_ownerBadgeEl`
   (a small avatar+name "deed" badge that sits ON the tile to show ownership), `renderStripHouse` (draws
@@ -162,7 +183,8 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   (here, shared with the house) drops N dice + the "Dice ×N!" pop. See **Cafe tile** below.
 - **`js/particles.js`** — `triggerCoinParticles`. **`js/sounds.js`** — Web Audio SFX + per-effect map.
 - **`assets/cards/`** — real card art (each card's `image` field points at its PNG, e.g. `ChopCard.png`).
-  **`assets/skins/`** — player-token frames. **New players have NO frame by default** (just the round
+  **`assets/FatAnimals/`** — the character sprite packs scanned by `animals.ts` (see **Skins** below).
+  **`assets/skins/`** — player-token frames (cosmetic ring, separate from the animal characters). **New players have NO frame by default** (just the round
   `#strip-avatar`); `frame-default.svg` exists but is only shown when equipped via `setStripFrame('…')`.
   A srcless `#strip-frame`/`.duel-frame` is hidden by CSS. This is the seam for the future cosmetics shop.
 
@@ -228,7 +250,60 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   a gain card boosts the steal, the duel banner drops the "💰X" (the card shows the amount instead).
   Result rides on the `roll` broadcast as `duel`; overlay plays `animateDuel` (charge → impact → winner
   crowned), then the card activates via the `onResolved` hook. No rivals yet → `duel.skipped` (toast).
-  Coins move via `adjustCoins` (db.ts). Test: `GET /api/test/duel?username=&win=1|0&activate=<cardId>&protect=1&broke=1`.
+  Coins move via `adjustCoins` (db.ts). Test: `GET /api/test/duel?username=&win=1|0&activate=<cardId>&protect=1&broke=1&myskin=<animalKey>&oppskin=<animalKey>`
+  (`myskin`/`oppskin` force the attacker's/rival's duel animal so you can preview the punch/throw/dead with two
+  animals — no need to equip a skin or have a real skinned rival).
+
+## Skins / Characters (Fat Animals)
+- Players choose a board **character** from the "naked" Fat Animal sprites in `overlay/assets/FatAnimals/`.
+  `animals.ts` scans that folder once into the manifest (`/api/animals`); `db.ts` persists the pick on
+  `viewers.skin` (`setViewerSkin`). **Default = none** — a brand-new player just shows their Twitch profile
+  picture (no animal), exactly as before; the animal only appears once they equip one.
+- **Commands**: `!skins` (or `!skin`) opens the left-docked **chooser** (`#skins-panel`, idle preview + the
+  `!skinN` to type under each — `broadcastSkins`→`skins-info`); `!skin<N>` equips the Nth animal,
+  `!skin0`/`!skinoff`/`!skinnone` clears back to the profile pic (`handleSetSkin`→`setViewerSkin` + a
+  `skin-set` broadcast + event-log row). The chosen skin rides **every** `roll` broadcast as `skin` and is in
+  `buildState()`'s viewer list, so fresh overlays and the per-player `PLAYER_SKINS` map stay in sync.
+- **Overlay** (`js/animals.js` engine, wired in `main.js`): the roll-strip token swaps to the animal when the
+  roller has a skin (`setTokenSkin` toggles `.has-animal` on `#strip-token` → hides the round avatar/frame,
+  shows `#strip-animal`; the **profile picture + name stay**, shown as a small row beside/above the sprite).
+  The animal plays **idle** when it comes up, a **jump** on the die-jump, and a looping **jump** while hopping
+  tile→tile (back to idle on land). Losing coins plays **hurt** (or **hurtDizzy** for big losses ≥80) via
+  `animalReact`/`animalLoss`. Duel animations are described under **`js/duel.js`** / **Duel tile** above.
+- **Facing + placement**: the source art faces **LEFT** (idle is front-facing), but the board advances
+  **right**, so the strip token is mirrored (`scaleX(-1)`) to face the travel direction; the duel **attacker**
+  is mirrored too, the **defender** stays natural (faces left toward the attacker). The art has transparent
+  padding below the feet, so `#strip-animal` is seated down onto the tile (`bottom: -16px`). The PNGs aren't
+  perfectly centred on their canvas, so **`#strip-animal` exposes two CSS tweak vars** — `--animal-x`
+  (+right/−left) and `--animal-y` (+down/−up) — applied as `translate(... ) scaleX(-1)` (flip applied first, so
+  the nudge stays in screen space). These are the only two numbers to touch to reposition the sprite.
+- **Preloading (no flicker)**: `setAnimal(key)` warms **every** animation's frames up front (not just idle/jump),
+  and `preloadSkin(key)` warms a skin the moment a player is known to use it — called from `syncSkins` (state)
+  and `handleSkinSet` (skin-set) — so even the first clip of a fresh skin is cached and never flickers.
+- **Happy cheer** (`animalCheer` in main.js): a small **3-hop-on-the-spot** (CSS `strip-cheer`, ~−44px each ≈
+  half the −88px die-jump; the animal also plays its jump clip 3×) fired on **earning**: coin/bonus/start gains,
+  gamble & jackpot wins, boosters, roll-again die, house build, cafe build, and the duel winner. **Reactions are
+  timed to the visual moment, not after the animation**: rent **wince** (`animalLoss`) fires inside house.js as
+  the coins fly; the free-dice **cheer** fires inside `grantPropertyDie` (house "collect" / cafe "own") with the
+  Dice ×N drop; the **steal cheer** fires inside house.js/cafe.js right as the old building **crumbles**.
+- **2nd-phase die** (`animatePhaseDie` in main.js, used by the gamble tile and `_rollHouseDie`): sequenced
+  EXACTLY like the movement die — it **hides the `#strip-coins`/`#strip-dice` badges** (they sit above the
+  character and otherwise inflate the token height, shoving the die up), spawns the die at the same height,
+  spins, then the character **waits and jumps with the jump SFX** (+ the animal's jump clip) to hit it, lands on
+  the value + "🎲 Rolled N", then **restores the badges** (the money badge re-animates on the resolve).
+- **Reward particles render BEHIND the character**: `#strip-token` is `z-index:10`; the reward coins/die
+  (`.coin-particle`/`.die-particle` = 6, `.die-plus` = 7) fall behind it, while the spinning move-die
+  (`#dice-wrap` = 20) stays in front so the die-hit still reads. The **Die +1 fades out** after it lands
+  (`spawnDieDrop`), and coins/die anchor to the **avatar/body** (`getCharacterCenter` → `#strip-avatar-wrap`)
+  so they land low on every tile regardless of the taller animal token.
+- **Manifest detail**: each animal exposes `idle/throw/walk/run/jumpUp/jumpFall/jumpThrow/hurt/hurtDizzy/dead`
+  frame arrays + a `thrown` object url. Outfits are intentionally ignored (NUDE frames only). Adding animals is
+  drop-in: a new `FAT ANIMAL <NAME>/Animation PNG/<skin>/NUDE/...` folder is picked up on restart, ordered
+  alphabetically (→ its `!skinN` index). Current keys: bunny, capybara, cat, foxy, koala, monkey, panda,
+  racoon, shiba, teddy (note **foxy**, not fox).
+- Test: `GET /api/test/skins?username=` (open the chooser) · `GET /api/test/skin?username=&n=` (equip N, 0 =
+  clear) · `GET /api/animals` (raw manifest). Buttons live in test.html's **Skins / Characters** section, plus
+  a **"Both as animals"** duel row (`myskin` vs `oppskin` inputs → attacker/defender wins) to preview the duel.
 
 ## House Rent tiles (PvP)
 - Four tiles (3/9/17/21, `🏠`). Ownership lives in the `houses` table keyed by `tile_id`. On landing,
@@ -248,6 +323,10 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   only defends against the dice, never the key). Logic: `dieAloneSteals = die===6 && !ownerProtected;
   steal = cardSteal || dieAloneSteals`. The roll payload carries `stealCard`/`brokeCard` (override) or
   `protectCard` (block) so the overlay can animate the card clash, plus `forcedBy`/`blockedBy` toasts.
+  **Key-override timing (house + cafe match):** the overlay `await`s only the 🏡 shield **shattering**
+  (`animateProtectShatter`), then fires the 🗝️ "This is mine, peasant" key (`animateCardActivation`)
+  **non-blocking** so the **crumble + happy hop play AT THE SAME TIME** as the key card is shown (not after it
+  fades). `animateEventCardClash` (the old sequential combined helper) is now unused.
 - Everything plays on the roll panel (no branch to a separate overlay like the duel): the character
   hops to the tile and the house is built/paid/stolen right BEHIND it. `buildState()` includes `houses`
   so a fresh overlay knows ownership; the overlay also keeps its local `HOUSES` map in sync from each
@@ -403,6 +482,8 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
 - `GET /api/test/money?username=` (the `!money`/`!rank` popup) · `GET /api/test/houses` (`!houses`/`!house`
   — lists ALL buildings: the 4 House tiles + the Cafe, each with its 🏠/☕ emoji + owner or "for sale") ·
   `GET /api/test/map` (`!map`) · `GET /api/test/rules` (`!rules`).
+- `GET /api/test/skins?username=` (`!skins` chooser) · `GET /api/test/skin?username=&n=` (equip Nth animal,
+  `n=0` clears) · `GET /api/animals` (raw sprite manifest).
 - `GET /api/cards` · `GET /api/inventory?twitchId=` · `GET /api/collection?twitchId=`.
 - `GET /api/state` · `GET /api/leaderboard` · `GET /api/leaderboard/show`.
 - `GET /api/twitch/rewards` (list channel-point rewards) · `GET /api/twitch/create-roll-reward?title=&cost=`.
@@ -424,7 +505,12 @@ a built storefront, toll-on-pass with loss cards + a stop-on-the-tile pass anima
 → Dice ×2**), the **Gamble** `?` tile (neutral-EV %, min 💰40 win), the **Jackpot** `💰` tile (hidden
 pot fed by taxes, won whole then reseeds), and the **percent-tax** `-25%` tile (wealth-scaling tax that
 feeds the jackpot). **Skip tiles removed** (felt bad — wasted a scarce die). Player frames default **off**.
-The **money badge** shows rank + this-week coins (gold/silver/bronze top-3 frames). The **operator
+**Animal characters** (the `!skins`/`!skinN` Fat Animal sprites — idle on the strip, a true-parabola jump
+hopping tile→tile, a 3-hop **happy cheer** on any earn, **hurt/dizzy** on a loss, the 2nd-phase gamble/house
+die thrown with a jump like movement, and punch/throw/hurt/dead in duels; mirrored to face the travel
+direction, seated on the tile via tweakable `--animal-x/--animal-y`, all frames preloaded so nothing flickers;
+default off → profile-pic only). The **money badge** shows rank + this-week coins
+(gold/silver/bronze top-3 frames). The **operator
 dashboard** (`/dashboard.html`) gives a live player table, a **human-readable history log**, and
 **no-code editors** for the board (reorder/insert/delete tiles), cards (name/art/rarity/effect) and the
 live tunables — all backed by `data/<db>.config.json`.

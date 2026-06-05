@@ -175,6 +175,7 @@ async function animateCafeOnStrip(cafe, tileEl, newDice) {
       await _buildCafeOnStrip(tileEl, cafe.owner);
       break;
     case 'steal':
+      if (typeof animalCheer === 'function') animalCheer(); // celebrate AS the old cafe crumbles
       await _crumbleCafeOnStrip(tileEl);
       CAFES[cafe.tileId] = cafe.owner;
       await _buildCafeOnStrip(tileEl, cafe.owner);
@@ -213,6 +214,7 @@ async function animateCafeOnStrip(cafe, tileEl, newDice) {
 // for visiting your own property — then bumps the dice-left badge.
 function grantPropertyDie(n, newDice) {
   n = Math.max(1, n || 1);
+  if (typeof animalCheer === 'function') animalCheer(); // happy hop WITH the free-dice drop
   for (let i = 0; i < n; i++) {
     setTimeout(() => {
       if (typeof spawnDieDrop === 'function') spawnDieDrop(i === n - 1 ? `Dice ×${n}!` : '');
@@ -251,6 +253,7 @@ async function animateCafeToll(cafeToll, weeklyTarget) {
       ? `☕ Coffee at ${owner.displayName || 'the'} cafe — 💰${amount}!`
       : `☕ ${owner.displayName || 'A'}'s cafe — no coins for coffee!` });
   }
+  if (amount > 0 && typeof animalLoss === 'function') animalLoss(amount); // animal winces at the toll
   if (amount > 0) {
     if (typeof playTax === 'function') playTax();
     if (tileEl && typeof _tileTop === 'function' && typeof _coinsAt === 'function') {

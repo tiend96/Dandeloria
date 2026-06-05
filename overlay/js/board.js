@@ -51,6 +51,9 @@ function buildTileStrip(fromTile, toTile) {
     if (tile.type === 'booster') label.classList.add('booster-label');
     // Cafe tile shows a big ☕ icon (until it's built/owned, when a storefront replaces it).
     if (tile.type === 'cafe') label.classList.add('cafe-label');
+    // Duel tile shows a big ⚔️ icon. (distinct class — `.duel-label` is the overlay's
+    // WINNER label and is opacity:0, which would hide the tile icon.)
+    if (tile.type === 'duel') label.classList.add('duel-tile-label');
 
     // Only the character's own tile (index 0) starts revealed; the 6 forward tiles
     // stay dimmed until hopped onto, so the roll length is hidden.

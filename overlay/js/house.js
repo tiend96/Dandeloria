@@ -299,8 +299,18 @@ async function _crumbleOnStrip(tileEl) {
 // The visitor's house die: spawn it above the character and roll to `die`, then show
 // "Rolled N". Kept SILENT (no dice SFX), matching the rest of the House animation.
 async function _rollHouseDie(die) {
+  // Same sequence as the movement die: drop in → spin → the character waits, then jumps
+  // (jump SFX + animal jump clip) to hit it. Shared helper lives in main.js.
+  if (typeof animatePhaseDie === 'function') {
+    await animatePhaseDie(die);
+    await _hsleep(700); // hold the result
+    document.getElementById('dice-wrap')?.classList.add('hidden');
+    document.getElementById('strip-rolled')?.classList.add('hidden');
+    return;
+  }
+  // Fallback if the helper isn't present.
   if (typeof spawnDice !== 'function' || typeof startDiceSpin !== 'function' || typeof landDice !== 'function') return;
-  document.getElementById('strip-rolled')?.classList.add('hidden'); // clear the move die's "Rolled N"
+  document.getElementById('strip-rolled')?.classList.add('hidden');
   spawnDice();
   await _hsleep(360);
   startDiceSpin();
@@ -346,6 +356,7 @@ async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onP
       if (house.amount > 0) {
         if (typeof playTax === 'function') playTax();
         _coinsAt(c.x, c.y, 12);
+        if (typeof animalLoss === 'function') animalLoss(house.amount); // wince WITH the coin loss
       }
       // The card activates RIGHT as the coins leave (concurrent), not after the hold.
       if (typeof onPay === 'function') onPay();
@@ -356,6 +367,7 @@ async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onP
       // Visitor rolls a 6 → seizes the house. A card-forced steal (🗝️) skips the die.
       if (!house.forcedBy) await _rollHouseDie(typeof house.die === 'number' ? house.die : 6);
       if (typeof showEffectResult === 'function') showEffectResult({ type: 'house', message: houseMessage(house) });
+      if (typeof animalCheer === 'function') animalCheer(); // celebrate AS the old house crumbles
       await _crumbleOnStrip(tileEl);
       HOUSES[house.tileId] = house.owner;
       await _buildOnStrip(tileEl, house.owner);

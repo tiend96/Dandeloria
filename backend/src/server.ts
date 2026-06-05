@@ -45,8 +45,10 @@ import {
   remapHouses,
   remapCafes,
   pruneOwnership,
+  setViewerSkin,
   type Viewer,
 } from './db';
+import { getAnimals, getAnimalByIndex } from './animals';
 import {
   BOARD,
   BOARD_SIZE,
@@ -137,6 +139,7 @@ function buildState() {
       watchDice: v.watch_dice,
       welcomeDice: v.welcome_dice,
       skipNext: !!v.skip_next,
+      skin: v.skin ?? null,
     };
   }
   return {
@@ -302,6 +305,39 @@ function broadcastRules(): void {
       gambleMinGain: GAMBLE_MIN_GAIN,
     },
   });
+}
+
+// !skins — the character-skin chooser (left panel, like the collection). Sends a light list
+// (key/name/preview frame/thrown) + the `!skinN` index; the overlay loads full frames lazily.
+function broadcastSkins(twitchId?: string): void {
+  const viewer = twitchId ? getViewer(twitchId) : null;
+  const animals = getAnimals().map((a, i) => ({
+    index: i + 1,                       // → the !skinN command
+    key: a.key,
+    name: a.name,
+    preview: (a.frames.idle && a.frames.idle[0]) || Object.values(a.frames)[0]?.[0] || '',
+    frameCount: a.frames.idle ? a.frames.idle.length : 0,
+  }));
+  broadcast({ type: 'skins-info', animals, current: viewer?.skin ?? null });
+}
+
+// !skin<N> / !skin0 — set or clear a player's chosen animal. n=0 (or off) clears to profile-only.
+function handleSetSkin(twitchId: string, username: string, displayName: string, profileImage: string, n: number): void {
+  const viewer = getOrCreateViewer(twitchId, username, displayName, profileImage);
+  if (n <= 0) {
+    setViewerSkin(twitchId, null);
+    broadcast({ type: 'skin-set', twitchId, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '', skin: null });
+    return;
+  }
+  const animal = getAnimalByIndex(n);
+  if (!animal) return; // out of range — ignore
+  setViewerSkin(twitchId, animal.key);
+  broadcast({
+    type: 'skin-set', twitchId, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
+    skin: animal.key, name: animal.name,
+    idle: animal.frames.idle || [], // a little idle preview to celebrate the pick
+  });
+  recordEvent({ twitchId, displayName: viewer.display_name, type: 'skin', summary: `🐾 chose skin #${n} — ${animal.name}` });
 }
 
 // Open a booster: roll 1–3 cards (each independently, dupes allowed), record each, and
@@ -533,6 +569,7 @@ async function processRoll(
       }
       duel = {
         opponent: { displayName: opp.display_name, profileImage: opp.profile_image },
+        opponentSkin: oppViewer?.skin ?? null,    // the rival's animal (for the duel sprites)
         attackerDie, defenderDie, win, amount,
         defenderProtected: protectionEngaged ? effectLabel('duel-protect') : null,
         defenderCard: protectionEngaged ? eventCard('duel-protect') : null,
@@ -764,6 +801,7 @@ async function processRoll(
     weeklyCoinsBefore: viewer.weekly_coins, // pre-roll weekly balance → badge starts here…
     weeklyCoins: newWeeklyCoins,            // …then slot-rolls to this final value after landing
     weeklyRank: getWeeklyRank(twitchId),    // post-roll weekly rank → money-badge "#N" + frame colour
+    skin: viewer.skin ?? null,              // chosen Fat Animal (null = profile-pic-only)
     newLaps,
     newDice,
     dailyDice: newDaily,
@@ -847,6 +885,8 @@ app.get('/auth/login', async (_req: any, reply: any) => {
     onHouses: broadcastHouses,
     onMap: broadcastBoardMap,
     onRules: broadcastRules,
+    onSkins: broadcastSkins,
+    onSetSkin: handleSetSkin,
   });
   if (authUrl) return reply.redirect(authUrl);
   return { status: 'already authenticated' };
@@ -866,6 +906,8 @@ app.get('/auth/callback', async (req: any, reply: any) => {
     onHouses: broadcastHouses,
     onMap: broadcastBoardMap,
     onRules: broadcastRules,
+    onSkins: broadcastSkins,
+    onSetSkin: handleSetSkin,
   });
   return reply.redirect('/?auth=success');
 });
@@ -944,8 +986,10 @@ app.get('/api/test/duel', async (req: any) => {
     weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: Math.max(0, viewer.weekly_coins + amount),
     weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null, cardActivation,
+    skin: q.myskin || viewer.skin || null,   // attacker's animal (?myskin= forces it without equipping)
     duel: {
       opponent: { displayName: oppName, profileImage: oppImg }, attackerDie, defenderDie, win, amount,
+      opponentSkin: q.oppskin || (opp ? getViewer(opp.twitch_id)?.skin : null) || null, // ?oppskin= to force
       defenderProtected: protectionEngaged ? effectLabel('duel-protect') : null,
       defenderCard: protectionEngaged ? eventCard('duel-protect') : null,
     },
@@ -1537,6 +1581,28 @@ app.get('/api/test/map', async (req: any) => {
 });
 app.get('/api/test/rules', async () => { broadcastRules(); return { ok: true }; });
 
+// ── Character skins (Fat Animals) ─────────────────────────────────────────────
+// Full manifest (animal → animation → [frame urls] + thrown object) for the overlay sprite engine.
+app.get('/api/animals', async () => ({ ok: true, animals: getAnimals() }));
+// Show the !skins chooser. ?username= so it can highlight the caller's current pick.
+app.get('/api/test/skins', async (req: any) => {
+  const username = ((req.query as any).username as string) ?? 'TestViewer';
+  const twitchId = `test_${username.toLowerCase()}`;
+  getOrCreateViewer(twitchId, username.toLowerCase(), username, ((req.query as any).profileImage as string) ?? '');
+  broadcastSkins(twitchId);
+  return { ok: true, count: getAnimals().length };
+});
+// Set a skin: ?username=&n=1..N (0/off clears). Mirrors the !skinN chat command.
+app.get('/api/test/skin', async (req: any) => {
+  const q = req.query as Record<string, string>;
+  const username = q.username ?? 'TestViewer';
+  const twitchId = `test_${username.toLowerCase()}`;
+  const n = (q.n === 'off' || q.n === 'clear') ? 0 : Number(q.n ?? 1);
+  handleSetSkin(twitchId, username.toLowerCase(), username, q.profileImage ?? '', n);
+  const a = getAnimalByIndex(n);
+  return { ok: true, skin: n <= 0 ? null : (a?.key ?? null) };
+});
+
 // State endpoint
 app.get('/api/state', async () => buildState());
 
@@ -1791,6 +1857,8 @@ async function start(): Promise<void> {
     onHouses: broadcastHouses,
     onMap: broadcastBoardMap,
     onRules: broadcastRules,
+    onSkins: broadcastSkins,
+    onSetSkin: handleSetSkin,
   });
     if (!result.isReady) {
       console.log(`\n⚠️  Twitch not authorized yet.`);

@@ -34,12 +34,20 @@
           <div id="strip-bounce">
             <div id="strip-coins" class="hidden"></div>
             <div id="strip-dice" class="hidden"></div>
-            <div id="strip-username"></div>
+            <!-- name row: a small profile portrait shows next to the name when an animal skin
+                 is active (the round avatar below becomes the animal body). -->
+            <div id="strip-namerow">
+              <img id="strip-portrait" alt="" />
+              <div id="strip-username"></div>
+            </div>
             <div id="strip-avatar-wrap">
               <img id="strip-avatar" src="" alt="" />
               <!-- Player frame/skin. No src = NO frame (just the round avatar) — the
                    default for new users. Equip one with setStripFrame('frame-xyz.svg'). -->
               <img id="strip-frame" alt="" />
+              <!-- Animated Fat Animal sprite (background-image swapped per frame). Shown only
+                   when the player has chosen a skin (#strip-token.has-animal). -->
+              <div id="strip-animal"></div>
             </div>
           </div>
         </div>
@@ -111,17 +119,18 @@
       <div class="duel-side" id="duel-attacker">
         <div class="duel-topper"><div class="duel-crown">👑</div><div class="duel-label"></div></div>
         <div class="duel-die"><span>🎲</span></div>
-        <div class="duel-avatar-wrap"><img class="duel-avatar" /><img class="duel-frame" alt="" /></div>
-        <div class="duel-name"></div>
+        <div class="duel-avatar-wrap"><img class="duel-avatar" /><img class="duel-frame" alt="" /><div class="duel-animal"></div></div>
+        <div class="duel-namerow"><img class="duel-portrait" alt="" /><div class="duel-name"></div></div>
       </div>
       <div id="duel-vs">⚔️</div>
       <div class="duel-side" id="duel-defender">
         <div class="duel-topper"><div class="duel-crown">👑</div><div class="duel-label"></div></div>
         <div class="duel-die"><span>🎲</span></div>
-        <div class="duel-avatar-wrap"><img class="duel-avatar" /><img class="duel-frame" alt="" /></div>
-        <div class="duel-name"></div>
+        <div class="duel-avatar-wrap"><img class="duel-avatar" /><img class="duel-frame" alt="" /><div class="duel-animal"></div></div>
+        <div class="duel-namerow"><img class="duel-portrait" alt="" /><div class="duel-name"></div></div>
       </div>
     </div>
+    <div id="duel-projectile" class="hidden"></div>
     <div id="duel-result" class="hidden"></div>
   </div>
 
@@ -129,6 +138,13 @@
   <div id="cards-panel" class="hidden">
     <div id="cards-header"></div>
     <div id="cards-grid"></div>
+  </div>
+
+  <!-- !skins chooser: left-docked like the collection — each animal + the !skinN command. -->
+  <div id="skins-panel" class="hidden">
+    <div class="info-title">🐾 Choose your character</div>
+    <div id="skins-grid"></div>
+    <div id="skins-foot">Type the command under an animal in chat to pick it · <b>!skin0</b> = none (profile pic)</div>
   </div>
 
   <!-- Stat popups (!dice + !money/!rank): stack down the TOP-LEFT edge, several at once
@@ -159,6 +175,7 @@
   <script src="js/house.js"></script>
   <script src="js/cafe.js"></script>
   <script src="js/jackpot.js"></script>
+  <script src="js/animals.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>

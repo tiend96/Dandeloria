@@ -67,7 +67,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
+  font-size: 28px;
   font-weight: 900;
   color: rgba(0,0,0,0.75);
   letter-spacing: 0.4px;
@@ -108,6 +108,8 @@ body {
   transform: translateX(-50%);
   transition: left 0.38s cubic-bezier(0.33, 1, 0.68, 1);
   pointer-events: none;
+  z-index: 10;                 /* above the reward coins/die (6) so they fall BEHIND the
+                                  character, but below the spinning move-die (20) */
 }
 
 /* ── strip-bounce: inner hop animation container ─────────────────────────────
@@ -134,6 +136,44 @@ body {
 #strip-bounce.hopping {
   animation: strip-hop 0.42s cubic-bezier(0.33, 1, 0.68, 1) forwards;
 }
+
+/* Animal token: a taller, true-parabola hop. Sampling y = -H·(1-(2t-1)²) at even time
+   steps with LINEAR timing makes it accelerate off the ground, hang at the apex, then
+   fall faster (gravity) — and no squish, since the sprite animates its own jump. */
+@keyframes strip-hop-animal {
+  0%   { transform: translateY(0);     }
+  10%  { transform: translateY(-30px); }
+  20%  { transform: translateY(-54px); }
+  30%  { transform: translateY(-71px); }
+  40%  { transform: translateY(-81px); }
+  50%  { transform: translateY(-84px); }
+  60%  { transform: translateY(-81px); }
+  70%  { transform: translateY(-71px); }
+  80%  { transform: translateY(-54px); }
+  90%  { transform: translateY(-30px); }
+  100% { transform: translateY(0);     }
+}
+#strip-token.has-animal #strip-bounce.hopping {
+  animation: strip-hop-animal 0.42s linear forwards;
+}
+
+/* Happy little hop-in-place when the player earns something (coins / die / booster / duel
+   win / building). A quick double bounce — anticipation. */
+/* Three equal hops on the spot (~half the -88px die-throw jump each). Per-segment easing:
+   ease-OUT going up (decelerate to the apex), ease-IN coming down (gravity). */
+@keyframes strip-cheer {
+  0%   { transform: translateY(0);     animation-timing-function: cubic-bezier(0.33, 0.7, 0.5, 1); }
+  15%  { transform: translateY(-44px); animation-timing-function: cubic-bezier(0.5, 0, 0.66, 0.4); }
+  30%  { transform: translateY(0);     animation-timing-function: cubic-bezier(0.33, 0.7, 0.5, 1); }
+  33%  { transform: translateY(0);     animation-timing-function: cubic-bezier(0.33, 0.7, 0.5, 1); } /* beat */
+  48%  { transform: translateY(-44px); animation-timing-function: cubic-bezier(0.5, 0, 0.66, 0.4); }
+  63%  { transform: translateY(0);     animation-timing-function: cubic-bezier(0.33, 0.7, 0.5, 1); }
+  66%  { transform: translateY(0);     animation-timing-function: cubic-bezier(0.33, 0.7, 0.5, 1); } /* beat */
+  81%  { transform: translateY(-44px); animation-timing-function: cubic-bezier(0.5, 0, 0.66, 0.4); }
+  96%  { transform: translateY(0);     }
+  100% { transform: translateY(0);     }
+}
+#strip-bounce.cheering { animation: strip-cheer 1.4s linear; }
 
 /* Character jumps UP to hit the die block (Mario-style) */
 @keyframes jump-up {
@@ -287,6 +327,16 @@ body {
   100% { transform: scale(1); opacity: 1; }
 }
 
+/* name row: portrait (only when an animal skin is active) + the username */
+#strip-namerow {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  margin-bottom: 22px; /* clear the cat ears that extend ~22px above avatar */
+}
+#strip-portrait {
+  width: 30px; height: 30px; border-radius: 50%; object-fit: cover; flex-shrink: 0;
+  border: 2px solid rgba(255,255,255,0.92); background: #333; display: none;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+}
 #strip-username {
   font-size: 16px;
   font-weight: 900;
@@ -300,8 +350,37 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   text-align: center;
-  margin-bottom: 22px; /* clear the cat ears that extend ~22px above avatar */
 }
+
+/* ── Animated Fat Animal sprite (the body, when a skin is chosen) ──────────────── */
+#strip-animal {
+  /* ─── TWEAK ME to reposition the sprite on the tile ───────────────────────────
+     The PNG isn't perfectly centred on its canvas, so nudge it here:
+       --animal-x:  positive = move RIGHT,  negative = move LEFT  (the direction it faces)
+       --animal-y:  positive = move DOWN,   negative = move UP
+     These are the ONLY two numbers you need to touch. */
+  --animal-x: -15px;
+  --animal-y: 0px;
+  /* Art faces LEFT by default; the board advances to the RIGHT, so mirror the token to
+     face the direction of travel (scaleX(-1) — applied first, so the nudge above stays in
+     screen space). The sprite has transparent padding below the feet, hence the negative
+     bottom to seat it onto the tile. */
+  position: absolute; left: 50%; bottom: -16px;
+  transform: translate(calc(-50% + var(--animal-x)), var(--animal-y)) scaleX(-1);
+  width: 132px; height: 126px;
+  background-repeat: no-repeat; background-position: center bottom; background-size: contain;
+  display: none; pointer-events: none; z-index: 2;
+  filter: drop-shadow(0 5px 7px rgba(0,0,0,0.55));
+}
+/* When the player has an animal: hide the round avatar/frame/gold-glow, show the sprite +
+   the small portrait by the name, and lift the name row to clear the taller sprite. */
+#strip-token.has-animal #strip-avatar,
+#strip-token.has-animal #strip-frame { display: none; }
+#strip-token.has-animal #strip-animal { display: block; }
+#strip-token.has-animal #strip-portrait { display: block; }
+#strip-token.has-animal #strip-namerow { margin-bottom: 60px; }
+#strip-token.has-animal #strip-avatar-wrap::before,
+#strip-token.has-animal #strip-avatar-wrap::after { display: none !important; }
 
 /* ── Avatar (bottom of token) ────────────────────────────────────────────────*/
 #strip-avatar-wrap {
@@ -488,7 +567,7 @@ body {
   height: 30px;
   margin: 0;
   border-radius: 50%;
-  z-index: 40;                 /* above dice (20) and character token */
+  z-index: 6;                  /* BEHIND the character token (10) */
   pointer-events: none;
   will-change: transform, opacity;
   transform: translate(-50%, -50%);  /* keep centred on left/top anchor during stagger delay */
@@ -524,7 +603,7 @@ body {
   position: absolute;
   width: 42px;
   height: 42px;
-  z-index: 40;                 /* above the character token */
+  z-index: 6;                  /* BEHIND the character token (10) */
   pointer-events: none;
   will-change: transform;
   transform: translate(-50%, -50%);
@@ -540,7 +619,7 @@ body {
 }
 .die-plus {
   position: absolute;
-  z-index: 41;
+  z-index: 7;                  /* behind the token (10); floats above the head anyway */
   pointer-events: none;
   transform: translate(-50%, -50%);
   font-family: Nunito, system-ui, sans-serif;
@@ -851,7 +930,8 @@ body {
   display: flex; align-items: center; justify-content: center; font-size: 42px;
   box-shadow: 0 6px 0 #bbb, 0 8px 20px rgba(0,0,0,0.5);
   transform-style: preserve-3d;
-  margin-bottom: 18px; /* extra clearance so the avatar's cat-ear frame doesn't cover the die */
+  margin-bottom: 100px; /* sits HIGH above the character so the animal can jump UP to the die
+                           (like the movement die). Tune this to match the ~84px jump height. */
 }
 /* Spin exactly like the normal move die (3D tumble) */
 .duel-die.rolling { animation: dice-spin-loop 0.32s linear infinite; }
@@ -864,15 +944,60 @@ body {
   box-shadow: 0 6px 18px rgba(0,0,0,0.55); position: relative; z-index: 1;
 }
 .duel-side.winner .duel-avatar { border-color: #ffd24a; box-shadow: 0 0 30px 8px rgba(255,210,74,0.6); }
+
+/* ── Animal sprite for a duelist (shown when that side picked a !skin) ─────────── */
+.duel-animal {
+  /* ─── TWEAK ME to reposition the duel sprites ──────────────────────────────────
+     --duel-animal-x:  the nudge is MIRRORED between the two — the attacker shifts by
+                       +x and the defender by −x (since the attacker's art is flipped and
+                       the defender's isn't, this corrects the off-centre PNG symmetrically).
+                       So one value centres BOTH. Pick the sign that looks right on the
+                       attacker; the defender follows automatically.
+     --duel-animal-y:  positive = move DOWN, negative = move UP (same for both).        */
+  --duel-animal-x: -15px;
+  --duel-animal-y: 0px;
+  position: absolute; left: 50%; bottom: -8px;
+  transform: translate(calc(-50% + var(--duel-animal-x)), var(--duel-animal-y));
+  width: 168px; height: 160px; z-index: 3; display: none;
+  background-repeat: no-repeat; background-position: center bottom; background-size: contain;
+  filter: drop-shadow(0 8px 14px rgba(0,0,0,0.55));
+}
+.duel-side.has-animal .duel-avatar,
+.duel-side.has-animal .duel-frame { visibility: hidden; }
+.duel-side.has-animal .duel-animal { display: block; }
+/* Art faces LEFT by default. The attacker (left side) charges RIGHT → mirror it (+x); the
+   defender (right side) faces LEFT toward the attacker → natural, and its nudge is the
+   MIRROR (−x) so a single --duel-animal-x centres both. */
+#duel-attacker.has-animal .duel-animal { transform: translate(calc(-50% + var(--duel-animal-x)), var(--duel-animal-y)) scaleX(-1); }
+#duel-defender.has-animal .duel-animal { transform: translate(calc(-50% - var(--duel-animal-x)), var(--duel-animal-y)); }
+.duel-side.winner.has-animal .duel-avatar { box-shadow: none; }
+
+/* The thrown object (carrot/etc.) that arcs from attacker → defender on a hit. */
+#duel-projectile {
+  position: fixed; width: 64px; height: 64px; z-index: 130; pointer-events: none;
+  background-repeat: no-repeat; background-position: center; background-size: contain;
+  filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));
+}
+#duel-projectile.hidden { display: none; }
+
 .duel-frame {
   position: absolute; top: -30px; left: 50%; transform: translateX(-50%);
   width: 128px; height: 144px; pointer-events: none; z-index: 2;
 }
+.duel-namerow { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .duel-name {
   color: #fff; font-weight: 900; font-size: 18px; max-width: 180px;
   text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   text-shadow: 0 2px 8px rgba(0,0,0,0.95);
 }
+/* When a duelist fights as an animal (round avatar hidden), keep their profile pic as a
+   small portrait beside the name — like the roll-strip token. Hidden for non-animal sides. */
+.duel-portrait {
+  width: 30px; height: 30px; border-radius: 50%; object-fit: cover; flex: none;
+  border: 2px solid rgba(255,255,255,0.9); background: #333; display: none;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.55);
+}
+.duel-side.has-animal .duel-portrait { display: block; }
 
 #duel-vs {
   font-size: 56px; align-self: center; margin-bottom: 40px;
@@ -1029,6 +1154,27 @@ body {
 .info-modal.visible { transform: translateX(0); }
 .info-title { text-align: center; color: #fff; font-weight: 900; font-size: 26px; letter-spacing: 1px; }
 .info-body { overflow-y: auto; color: rgba(255,255,255,0.9); }
+
+/* ── !skins chooser (left-docked like the collection) ─────────────────────────── */
+#skins-panel {
+  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 109;
+  display: flex; flex-direction: column; gap: 14px; padding: 26px 20px 20px;
+  background: rgba(8,10,22,0.96); border-right: 1px solid rgba(255,255,255,0.1);
+  transform: translateX(-100%); pointer-events: none;
+  transition: transform 0.5s cubic-bezier(0.34, 1.2, 0.64, 1);
+}
+#skins-panel.visible { transform: translateX(0); }
+#skins-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; overflow-y: auto; align-content: start; flex: 1; min-height: 0; }
+.skin-card {
+  background: rgba(255,255,255,0.05); border: 2px solid rgba(255,255,255,0.12);
+  border-radius: 14px; padding: 8px 6px 9px; display: flex; flex-direction: column; align-items: center; gap: 5px;
+}
+.skin-card.current { border-color: #ffd24a; box-shadow: 0 0 16px 2px rgba(255,210,74,0.4); background: rgba(255,210,74,0.08); }
+.skin-card img { width: 100%; height: 92px; object-fit: contain; }
+.skin-card .skin-name { font-weight: 900; color: #fff; font-size: 15px; }
+.skin-card .skin-cmd { font-weight: 900; color: #7ee29a; font-size: 15px; background: rgba(126,212,146,0.14); border-radius: 8px; padding: 1px 12px; }
+.skin-card.current .skin-cmd { color: #ffd24a; background: rgba(255,210,74,0.16); }
+#skins-foot { color: rgba(255,255,255,0.72); font-size: 14px; text-align: center; font-weight: 700; }
 
 /* !houses — a small compact popup on the LEFT (like the !dice popup), not a full panel */
 #houses-panel {
@@ -1228,6 +1374,11 @@ body {
 /* Big ☕ icon on an unowned Cafe tile (replaced by the storefront once built). */
 .strip-tile .cafe-label {
   font-size: 40px; line-height: 1;
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.45));
+}
+/* Big ⚔️ icon on the Duel tile. */
+.strip-tile .duel-tile-label {
+  font-size: 44px; line-height: 1;
   filter: drop-shadow(0 2px 4px rgba(0,0,0,0.45));
 }
 

@@ -111,6 +111,7 @@ function handleMessage(msg) {
       initBoard(msg.board);
       syncHouses(msg.houses);
       if (typeof syncCafes === 'function') syncCafes(msg.cafes);
+      if (typeof syncSkins === 'function') syncSkins(msg.viewers);
       updateLeaderboard(msg.leaderboard.weekly, msg.leaderboard.allTimeMoney, msg.leaderboard.allTimeDice);
       break;
     case 'roll':         enqueueEvent(msg); break;
@@ -127,7 +128,98 @@ function handleMessage(msg) {
     case 'houses-info':     enqueuePopup(msg, 8500); break;
     case 'board-map':       enqueuePopup(msg, 12200); break;
     case 'rules-info':      enqueuePopup(msg, 16000); break;
+    case 'skins-info':      enqueuePopup(msg, 13000); break;
+    case 'skin-set':        handleSkinSet(msg); break;
   }
+}
+
+// ── Character skins (Fat Animals) ───────────────────────────────────────────────
+// The animated sprite that sits on the roll-strip token (the "body" when a skin is chosen).
+const tokenSprite = (typeof AnimalSprite === 'function') ? new AnimalSprite(document.getElementById('strip-animal')) : null;
+function animalActive() { return !!tokenSprite && document.getElementById('strip-token').classList.contains('has-animal'); }
+// Play a one-shot reaction (hurt / hurtDizzy / dead) on the token, then settle back to idle
+// (dead stays down). No-op when the player has no animal skin.
+function animalReact(name) {
+  if (!animalActive()) return;
+  tokenSprite.play(name, { fps: 14 }).then(() => { if (name !== 'dead' && animalActive()) tokenSprite.idle(); });
+}
+// Pick the loss reaction by how much was lost (a big hit → dizzy).
+function animalLoss(amount) { animalReact(Math.abs(amount) >= 80 ? 'hurtDizzy' : 'hurt'); }
+// A small happy hop-on-the-spot when the player EARNS something (coins / booster / a die /
+// winning a duel / building or stealing a building). The CSS bounce plays for everyone; an
+// animal token also does a quick jump-in-place. Skips if a loss just played.
+function animalCheer() {
+  const bounce = document.getElementById('strip-bounce');
+  if (bounce) {
+    bounce.classList.remove('cheering'); void bounce.offsetWidth;
+    bounce.classList.add('cheering');
+    setTimeout(() => bounce.classList.remove('cheering'), 1400);
+  }
+  // Animal plays its jump clip THREE times (once per hop), then settles back to idle.
+  if (animalActive()) {
+    tokenSprite.play('jump', { fps: 22 })
+      .then(() => { if (animalActive()) return tokenSprite.play('jump', { fps: 22 }); })
+      .then(() => { if (animalActive()) return tokenSprite.play('jump', { fps: 22 }); })
+      .then(() => { if (animalActive()) tokenSprite.idle(); });
+  }
+}
+// The 2nd-phase die (gamble / house) — sequenced EXACTLY like the movement die: the die
+// drops in at the same height, spins, THEN the character waits and jumps (jump SFX + the
+// animal's jump clip) to hit it, the die lands on its value and the "Rolled N" badge shows.
+// Caller hides #dice-wrap / #strip-rolled after holding the result.
+async function animatePhaseDie(die) {
+  // The money + dice-left badges sit ABOVE the character in the column, so while they're
+  // showing they inflate the token height and push the die up. Movement spawns the die with
+  // them hidden — so hide them here too (the die then spawns at the SAME low height), and
+  // restore them after the die lands (the money badge then animates up/down on the resolve).
+  const coins = document.getElementById('strip-coins');
+  const diceB = document.getElementById('strip-dice');
+  const coinsWasShown = coins && !coins.classList.contains('hidden');
+  const diceWasShown  = diceB && !diceB.classList.contains('hidden');
+  coins?.classList.add('hidden');
+  diceB?.classList.add('hidden');
+  document.getElementById('strip-rolled')?.classList.add('hidden'); // clear the move die's badge
+
+  spawnDice();              // same placement as movement (above the head, badges hidden)
+  await sleep(380);         // spawn settles
+  startDiceSpin();
+  await sleep(1300);        // spin (character waits)
+  playJump();               // jump SFX — like movement
+  jumpCharacterUp();
+  if (animalActive()) tokenSprite.play('jump', { fps: 20 }).then(() => { if (animalActive()) tokenSprite.idle(); });
+  await sleep(280);         // character peaks at the die
+  playDieHit();
+  landDice(die);            // stop spin on the value + bump
+  await sleep(280);         // character lands
+  popBadge('strip-rolled', `🎲 Rolled ${die}`);
+
+  // Restore the badges that were showing before (money badge re-animates on the resolve).
+  if (coinsWasShown) coins.classList.remove('hidden');
+  if (diceWasShown)  diceB.classList.remove('hidden');
+}
+
+// Apply (or clear) the token's animal for a roll. skin=null → round profile pic (current look).
+function setTokenSkin(skin, profileImage) {
+  const token = document.getElementById('strip-token');
+  if (skin && tokenSprite && typeof hasAnimal === 'function' && hasAnimal(skin)) {
+    token.classList.add('has-animal');
+    const port = document.getElementById('strip-portrait');
+    if (port) port.src = profileImage || 'assets/avatar-fallback.svg';
+    tokenSprite.setAnimal(skin);
+    tokenSprite.idle();
+  } else {
+    token.classList.remove('has-animal');
+    if (tokenSprite) tokenSprite.stop();
+  }
+}
+// A viewer picked/cleared a skin: update the live map + confirm.
+function handleSkinSet(msg) {
+  if (typeof PLAYER_SKINS === 'object') {
+    if (msg.skin) { PLAYER_SKINS[msg.twitchId] = msg.skin; if (typeof preloadSkin === 'function') preloadSkin(msg.skin); }
+    else delete PLAYER_SKINS[msg.twitchId];
+  }
+  if (msg.skin) showToast(`🐾 ${msg.displayName} is now a ${msg.name || msg.skin}!`, 3500);
+  else showToast(`🐾 ${msg.displayName} went back to their profile pic.`, 3000);
 }
 
 // ── Popup queue ───────────────────────────────────────────────────────────────
@@ -166,7 +258,20 @@ function renderPopup(event, holdMs) {
     case 'houses-info':     showHousesInfo(event, holdMs); break;
     case 'board-map':       showBoardMap(event, holdMs); break;
     case 'rules-info':      showRulesInfo(event, holdMs); break;
+    case 'skins-info':      showSkinsChooser(event, holdMs); break;
   }
+}
+
+// !skins — the chooser panel (left-docked, like the collection): each animal + its !skinN.
+function showSkinsChooser(msg, holdMs) {
+  const grid = document.getElementById('skins-grid');
+  grid.innerHTML = (msg.animals || []).map((a) =>
+    `<div class="skin-card ${msg.current === a.key ? 'current' : ''}">
+      <img src="${a.preview}" alt="${a.name}" />
+      <div class="skin-name">${a.name}</div>
+      <div class="skin-cmd">!skin${a.index}</div>
+    </div>`).join('');
+  _popShow(document.getElementById('skins-panel'), holdMs);
 }
 
 // Generic show/hide for a popup or center modal (auto-hides ~450ms before the queue moves on).
@@ -499,6 +604,7 @@ async function animateWelcome(event) {
 
   // Set up the panel with the character standing on START.
   document.getElementById('strip-avatar').src = profileImage || '';
+  if (typeof setTokenSkin === 'function') setTokenSkin(skinFor(event.twitchId, event.skin), profileImage);
   applyRankGlow(event.twitchId); // new viewer won't be Top 5, but this clears any stale glow
   setStripName(displayName, event.twitchId);
   document.getElementById('strip-dice').classList.add('hidden');
@@ -555,6 +661,7 @@ async function animateRollCore(event, opts = {}) {
 
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
+  if (typeof setTokenSkin === 'function') setTokenSkin(skinFor(event.twitchId, event.skin), profileImage);
   applyRankGlow(event.twitchId); // Top-5-this-week → gold shimmer frame on the token
   setStripName(displayName, event.twitchId);
   document.getElementById('strip-dice').classList.add('hidden');
@@ -591,6 +698,9 @@ async function animateRollCore(event, opts = {}) {
   // ── 5. Character jumps up to hit the die ──
   playJump();
   jumpCharacterUp();
+  // Play the jump cycle once (up → fall) for the die-hop, then settle back to idle so it
+  // doesn't freeze on the last fall frame.
+  if (animalActive()) tokenSprite.play('jump', { fps: 20 }).then(() => { if (animalActive()) tokenSprite.idle(); });
   await sleep(280); // character peaks at ~280ms (50% of 560ms jump)
 
   // ── 6. Character hits die — stops spin, shows result, die bumps ──
@@ -629,8 +739,13 @@ async function animateRollCore(event, opts = {}) {
   // Some tiles the move PASSES OVER are "events" the character STOPS for on the way: passing
   // START (collect salary, money up) and passing an owned cafe (pay the toll, money down).
   // We hop segment-by-segment, play each stop, then carry on to the landing tile.
-  const hopSeg = (from, to) => new Promise((res) =>
-    hopTokenAcrossStrip(positions, from, to, null, res, onHopReveal));
+  // An animal token plays its jump cycle while sliding across tiles, then idles on landing.
+  const hopSeg = (from, to) => new Promise((res) => {
+    // ~24fps ≈ one jumpUp+jumpFall cycle per 0.42s tile arc, so the sprite rises on the way
+    // up and falls on the way down (roughly synced to the parabola).
+    if (animalActive()) tokenSprite.play('jump', { loop: true, fps: 24 });
+    hopTokenAcrossStrip(positions, from, to, null, () => { if (animalActive()) tokenSprite.idle(); res(); }, onHopReveal);
+  });
   const sz = (typeof BOARD_SIZE === 'number') ? BOARD_SIZE : 24;
   const stops = [];
   // Passing START (not landing on it → toTile !== 0): collect salary.
@@ -694,6 +809,7 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
   if (effect.type === 'booster' && event.booster) {
     playTileEffect('booster');
     showEffectResult(effect);
+    animalCheer(); // excited for the pack
     await sleep(900);
     await animateBoosterOpen(event.booster, { displayName, profileImage, twitchId: event.twitchId });
     bumpWeekly(event); // covers any salary gained when this booster came from passing START
@@ -723,7 +839,8 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
       // A gain card (not the defender's ⚔️) will show the stolen amount, so the duel
       // banner drops the "💰X" to avoid showing it twice.
       const duelGainCard = !!event.cardActivation && !event.duel.defenderCard;
-      await animateDuel(event.duel, displayName, profileImage, onDuelResolved, duelGainCard);
+      const atkSkin = (typeof skinFor === 'function') ? skinFor(event.twitchId, event.skin) : null;
+      await animateDuel(event.duel, displayName, profileImage, onDuelResolved, duelGainCard, atkSkin);
       if (event.duel.defenderProtected) {
         const d = event.duel.defenderProtected;
         showToast(`${d.icon} ${event.duel.opponent.displayName}'s ${d.name} repelled the duel!`);
@@ -750,10 +867,14 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
     }
     const tileEl = document.querySelectorAll('.strip-tile')[toIdx];
     const houseOrigin = tileEl ? (() => { const r = tileEl.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })() : null;
-    // 🗝️ override clash: the 🏡 protect card flies out of the house and shatters, then
-    // the 🗝️ steal card flies from the character — BEFORE the house changes hands.
+    // 🗝️ override clash: await the 🏡 shield SHATTERING first (the defence fails), THEN fire
+    // the 🗝️ "This is mine, peasant" key card NON-BLOCKING so the crumble + happy hop play
+    // AT THE SAME TIME as the key is shown (not after it fades). Mirrors the cafe steal.
     if (act === 'steal' && event.house.stealCard) {
-      await animateEventCardClash(event.house.stealCard, event.house.brokeCard, houseOrigin);
+      if (event.house.brokeCard && typeof animateProtectShatter === 'function') {
+        await animateProtectShatter(event.house.brokeCard, houseOrigin);
+      }
+      if (typeof animateCardActivation === 'function') animateCardActivation(event.house.stealCard); // concurrent with crumble
     }
     // Pay Rent has a 2nd phase (die): the loss card activates the instant the rent
     // is settled — fired from animateHouseOnStrip's onPay hook so it flies WITH the
@@ -764,6 +885,9 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
     // Suppress the in-strip money text whenever a card will show the amount itself.
     // `newDice` lets the collect branch bump the dice-left badge after the free die drops.
     await animateHouseOnStrip(event.house, tileEl, displayName, !!event.cardActivation, onRentPay, event.newDice);
+    // Built → happy hop. (steal's hop, collect's hop, and rent's wince all fire DURING
+    // animateHouseOnStrip — synced to the crumble / free-dice drop / coin loss.)
+    if (act === 'build') animalCheer();
     // 🏡 won (blocked a die-6): show it defending — flies out of the house, no break.
     if (act === 'rent' && event.house.protectCard) {
       await animateProtectActivate(event.house.protectCard, houseOrigin);
@@ -797,6 +921,9 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
       if (typeof animateCardActivation === 'function') animateCardActivation(event.cafe.stealCard); // fades concurrently
     }
     if (typeof animateCafeOnStrip === 'function') await animateCafeOnStrip(event.cafe, tileEl, event.newDice);
+    // Built → happy hop. (steal's hop + own's hop fire DURING animateCafeOnStrip —
+    // synced to the crumble / free-dice drop.)
+    if (event.cafe.action === 'build') animalCheer();
     // 🏡 defended (blocked a plain steal): show it flying out, no break.
     if (event.cafe.action === 'protected' && event.cafe.protectCard && typeof animateProtectActivate === 'function') {
       await animateProtectActivate(event.cafe.protectCard, cafeOrigin);
@@ -817,16 +944,9 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
     playTileEffect('gamble');
     showEffectResult({ type: 'gamble', message: '🎲 Gamble!' });
     await sleep(700);
-    // Throw the gamble die above the character (reuse the move-die machinery).
-    spawnDice();
-    await sleep(380);
-    startDiceSpin();
-    await sleep(1400);
-    playDieHit();
-    landDice(event.gamble.die);
-    await sleep(300);
-    popBadge('strip-rolled', `🎲 Rolled ${event.gamble.die}`);
-    await sleep(1100);
+    // 2nd die: drops in, spins, then the character jumps (SFX) to hit it — like movement.
+    await animatePhaseDie(event.gamble.die);
+    await sleep(900); // hold the result
     document.getElementById('dice-wrap').classList.add('hidden');
     document.getElementById('strip-rolled').classList.add('hidden');
     // Resolve: green win / red loss / neutral.
@@ -836,6 +956,8 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
     // Skip the bottom outcome text when a card will show the amount itself.
     if (!event.cardActivation) showEffectResult({ type: outType, message: g.message });
     triggerCoinParticles({ type: outType, coins: g.amount });
+    if (g.amount < 0) animalLoss(g.amount);       // animal winces on a bust
+    else if (g.amount > 0) animalCheer();          // …or celebrates a win
     bumpWeekly(event); // slot-roll the badge in sync with the gamble win/bust
     // A coin card adjusted the gamble: activate it (flies from character → left).
     if (event.cardActivation) await animateCardActivation(event.cardActivation, g.amount);
@@ -853,6 +975,7 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
     // (and suppress the duplicate "JACKPOT! +N" text — the card shows the amount).
     const jpCardP = event.cardActivation ? animateCardActivation(event.cardActivation, event.jackpot.amount) : null;
     await animateJackpot(event.jackpot, displayName, !!event.cardActivation);
+    animalCheer(); // huge win
     bumpWeekly(event); // roll the badge up by the whole pot
     if (jpCardP) await jpCardP;
     if (!opts.keepPanel) {
@@ -874,9 +997,13 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
   }
   triggerCoinParticles(effect);
   bumpWeekly(event); // slot-roll the badge in sync with the +/- coin reveal
+  // Animal reacts: loss (tax) → hurt/dizzy; a coin gain → happy hop.
+  if (typeof effect.coins === 'number' && effect.coins < 0) animalLoss(effect.coins);
+  else if (typeof effect.coins === 'number' && effect.coins > 0) animalCheer();
   // A +1 (roll-again) tile returns the die — now the counter ticks back up.
   if (event.extraRoll && typeof event.newDice === 'number') {
     popBadge('strip-dice', `🎲 ${event.newDice} left`);
+    animalCheer(); // got a die back
   }
   await sleep(2400);
   if (!opts.keepPanel) {
@@ -891,6 +1018,7 @@ async function animateSkipEvent(event) {
 
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
+  if (typeof setTokenSkin === 'function') setTokenSkin(skinFor(event.twitchId, event.skin), profileImage);
   applyRankGlow(event.twitchId);
   setStripName(displayName, event.twitchId);
   document.getElementById('strip-dice').classList.add('hidden');
@@ -935,6 +1063,7 @@ async function animateJailAttempt(event) {
 
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
+  if (typeof setTokenSkin === 'function') setTokenSkin(skinFor(event.twitchId, event.skin), profileImage);
   applyRankGlow(event.twitchId);
   setStripName(displayName, event.twitchId);
   document.getElementById('strip-dice').classList.add('hidden');

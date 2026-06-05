@@ -21,6 +21,8 @@ export interface TwitchHandlers {
   onHouses?: () => void;
   onMap?: (twitchId: string) => void;
   onRules?: () => void;
+  onSkins?: (twitchId: string) => void;
+  onSetSkin?: (twitchId: string, username: string, displayName: string, profileImage: string, n: number) => void;
 }
 
 export async function setupTwitch(
@@ -33,7 +35,7 @@ export async function setupTwitch(
 ): Promise<{ authUrl: string; isReady: boolean }> {
   const {
     onRoll, onLeaderboard, onReset, onInventory, onCollection, onDice,
-    onMoney, onHouses, onMap, onRules,
+    onMoney, onHouses, onMap, onRules, onSkins, onSetSkin,
   } = handlers;
   const stored = getStoredTokens();
 
@@ -141,6 +143,16 @@ export async function setupTwitch(
 
     if ((text === '!rules' || text === '!help') && onRules) {
       onRules();
+    }
+
+    // !skins / !skin — open the animal chooser; !skin<N> / !skin0 / !skinoff — pick/clear.
+    const skinPick = text.match(/^!skin\s*(\d+|off|none)$/);
+    if (skinPick && onSetSkin) {
+      const n = /^\d+$/.test(skinPick[1]) ? Number(skinPick[1]) : 0;
+      const user = await apiClient!.users.getUserById(event.chatterId);
+      onSetSkin(event.chatterId, event.chatterName, event.chatterDisplayName, user?.profilePictureUrl ?? '', n);
+    } else if ((text === '!skins' || text === '!skin') && onSkins) {
+      onSkins(event.chatterId);
     }
 
     // !reset <username> — broadcaster only
