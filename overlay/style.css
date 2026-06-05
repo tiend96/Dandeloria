@@ -294,27 +294,28 @@ body {
   overflow: hidden;         /* clip the reel + shimmer to the pill */
   animation: dice-pop 0.3s cubic-bezier(0.2, 1.4, 0.5, 1);
 }
-#strip-coins .coin-rank { font-weight: 900; opacity: 0.95; margin-right: 1px; }
+#strip-coins .coin-rank, .duel-money .coin-rank { font-weight: 900; opacity: 0.95; margin-right: 1px; }
 /* The number lives in its own span so it can slot-roll independently of the 🪙 icon. */
 #strip-coins .coin-val { display: inline-block; will-change: transform; }
 /* Spinning-reel motion while the count rolls — up for a gain, down for a loss. */
 @keyframes coin-reel-up   { 0% { transform: translateY(40%);  } 50% { transform: translateY(0); } 100% { transform: translateY(-40%); } }
 @keyframes coin-reel-down { 0% { transform: translateY(-40%); } 50% { transform: translateY(0); } 100% { transform: translateY(40%);  } }
-#strip-coins .coin-val.reel-up   { animation: coin-reel-up   0.12s linear infinite; }
-#strip-coins .coin-val.reel-down { animation: coin-reel-down 0.12s linear infinite; }
+#strip-coins .coin-val.reel-up, .duel-money .coin-val.reel-up     { animation: coin-reel-up   0.12s linear infinite; }
+#strip-coins .coin-val.reel-down, .duel-money .coin-val.reel-down { animation: coin-reel-down 0.12s linear infinite; }
 /* Settle flash: green when it climbed, red when it dropped. */
-#strip-coins .coin-val.flash-up   { color: #7CFFB0; transition: color 0.6s ease; }
-#strip-coins .coin-val.flash-down { color: #FF8F8F; transition: color 0.6s ease; }
+#strip-coins .coin-val.flash-up,   .duel-money .coin-val.flash-up   { color: #7CFFB0; transition: color 0.6s ease; }
+#strip-coins .coin-val.flash-down, .duel-money .coin-val.flash-down { color: #FF8F8F; transition: color 0.6s ease; }
 
 /* ── Rank frames (top 3) — gold / shimmery silver / bronze, each clearly ≠ plain white ── */
-#strip-coins.rank-1 { color: #FFD24A; border-color: rgba(255,205,70,0.95);
+#strip-coins.rank-1, .duel-money.rank-1 { color: #FFD24A; border-color: rgba(255,205,70,0.95);
   box-shadow: 0 2px 8px rgba(0,0,0,0.45), 0 0 14px 2px rgba(255,200,60,0.55); }
-#strip-coins.rank-2 { color: #C3D4E6; border-color: rgba(200,216,232,0.95);
+#strip-coins.rank-2, .duel-money.rank-2 { color: #C3D4E6; border-color: rgba(200,216,232,0.95);
   box-shadow: 0 2px 8px rgba(0,0,0,0.45), 0 0 12px 2px rgba(190,210,235,0.5); }
-#strip-coins.rank-3 { color: #E29A5A; border-color: rgba(205,127,50,0.95);
+#strip-coins.rank-3, .duel-money.rank-3 { color: #E29A5A; border-color: rgba(205,127,50,0.95);
   box-shadow: 0 2px 8px rgba(0,0,0,0.45), 0 0 12px 2px rgba(205,127,50,0.45); }
 /* Shimmer sweep on gold + silver (the "shimmery" ones); bronze stays matte. */
-#strip-coins.rank-1::after, #strip-coins.rank-2::after {
+#strip-coins.rank-1::after, #strip-coins.rank-2::after,
+.duel-money.rank-1::after, .duel-money.rank-2::after {
   content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   background: linear-gradient(115deg, transparent 38%, rgba(255,255,255,0.45) 50%, transparent 62%);
   background-size: 250% 100%;
@@ -985,6 +986,20 @@ body {
   width: 128px; height: 144px; pointer-events: none; z-index: 2;
 }
 .duel-namerow { display: flex; align-items: center; justify-content: center; gap: 8px; }
+/* Each duelist's money/rank badge — the SAME pill as the roll-strip #strip-coins (rank chip
+   + 🪙 + value, gold/silver/bronze shine for #1/2/3, white otherwise). Slot-rolls + the rank
+   refreshes concurrently for both sides on the result. */
+.duel-money {
+  position: relative; margin-top: 10px;
+  background: rgba(10, 14, 26, 0.82); color: #ffffff;
+  font-size: 19px; font-weight: 900;
+  padding: 5px 14px; border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  white-space: nowrap; overflow: hidden;
+}
+.duel-money.hidden { display: none; }
+.duel-money .coin-val { display: inline-block; will-change: transform; }
 .duel-name {
   color: #fff; font-weight: 900; font-size: 18px; max-width: 180px;
   text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

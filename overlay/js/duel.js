@@ -123,6 +123,28 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
   const atkSp = _setupDuelAnimal('atk', attackerSkin, attackerImg);
   const defSp = _setupDuelAnimal('def', duel.opponentSkin, duel.opponent.profileImage);
 
+  // ── Money/rank badge under each duelist (same pill as the roll strip). Starts at the
+  //    BEFORE balance + entering rank; both slot-roll the money AND refresh the rank
+  //    concurrently when the result lands (winner ↑, loser ↓). ──
+  const atkMoney = atkSide.querySelector('.duel-money');
+  const defMoney = defSide.querySelector('.duel-money');
+  const hasMoney = typeof duel.attackerCoins === 'number' && typeof duel.defenderCoins === 'number';
+  const setBadge = (typeof setBadgeRank === 'function') ? setBadgeRank : null;
+  if (atkMoney) {
+    if (hasMoney) {
+      atkMoney.querySelector('.coin-val').textContent = duel.attackerCoinsBefore ?? duel.attackerCoins;
+      if (setBadge) setBadge(atkMoney, duel.attackerRankBefore);
+      atkMoney.classList.remove('hidden');
+    } else atkMoney.classList.add('hidden');
+  }
+  if (defMoney) {
+    if (hasMoney) {
+      defMoney.querySelector('.coin-val').textContent = duel.defenderCoinsBefore ?? duel.defenderCoins;
+      if (setBadge) setBadge(defMoney, duel.defenderRankBefore);
+      defMoney.classList.remove('hidden');
+    } else defMoney.classList.add('hidden');
+  }
+
   // ── Enter (force the entrance to restart every time, not just the first) ──
   overlay.getAnimations().forEach((an) => an.cancel());
   overlay.classList.remove('hidden', 'closing');
@@ -226,6 +248,15 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
   // 2nd phase is resolved (loser faded, winner centred + crowned) — NOW a card may
   // activate (it flies in over the held result screen).
   if (typeof onResolved === 'function') onResolved();
+
+  // Both duelists' money slot-rolls to their AFTER balance CONCURRENTLY (winner ↑, loser ↓),
+  // and each rank chip/frame refreshes the moment its number settles.
+  if (hasMoney && typeof slotRollCoins === 'function') {
+    if (atkMoney) slotRollCoins(atkMoney.querySelector('.coin-val'), duel.attackerCoins)
+      .then(() => { if (setBadge) setBadge(atkMoney, duel.attackerRank); });
+    if (defMoney) slotRollCoins(defMoney.querySelector('.coin-val'), duel.defenderCoins)
+      .then(() => { if (setBadge) setBadge(defMoney, duel.defenderRank); });
+  }
 
   await _dsleep(3000); // hold the winner screen ~3s (card activation plays within it)
 

@@ -29,55 +29,82 @@ function showWeeklyCoins(event) {
   if (before == null) return;
   const b = document.getElementById('strip-coins');
   if (!b) return;
-  const rank = (event && typeof event.weeklyRank === 'number' && event.weeklyRank > 0) ? event.weeklyRank : null;
-  // Frame colour by rank (default = plain white for 4th+ / unranked).
-  b.classList.remove('rank-1', 'rank-2', 'rank-3');
-  if (rank === 1) b.classList.add('rank-1');
-  else if (rank === 2) b.classList.add('rank-2');
-  else if (rank === 3) b.classList.add('rank-3');
-  const rankHtml = rank ? `<span class="coin-rank">#${rank}</span> ` : '';
-  b.innerHTML = `${rankHtml}🪙 <span class="coin-val">${before}</span>`;
+  // Fixed structure so the rank chip can be refreshed independently of the rolling value.
+  b.innerHTML = `<span class="coin-rank"></span>🪙 <span class="coin-val">${before}</span>`;
+  // Show the rank ENTERING this roll first (weeklyRankBefore); it refreshes to weeklyRank
+  // once the money finishes rolling (see bumpWeekly → animateWeeklyCoinsTo).
+  const startRank = (event && typeof event.weeklyRankBefore === 'number') ? event.weeklyRankBefore
+                  : (event && typeof event.weeklyRank === 'number') ? event.weeklyRank : null;
+  setBadgeRank(b, startRank);
   b.classList.remove('hidden');
   b.style.animation = 'none';
   void b.offsetWidth;   // replay the pop
   b.style.animation = '';
 }
 
-// Slot-machine count: roll the coin number from its current value to `target`, with a
-// vertical reel motion while rolling and a green/red flash on settle. Direction (up vs
-// down) is chosen from the sign of the change.
-let _coinRollRAF = null;
-function animateWeeklyCoinsTo(target) {
-  if (typeof target !== 'number') return;
-  const valEl = document.querySelector('#strip-coins .coin-val');
-  if (!valEl) return;
-  const start = parseInt((valEl.textContent || '').replace(/[^\d-]/g, ''), 10) || 0;
-  if (start === target) return; // no change → no roll
-  const up = target > start;
-  if (_coinRollRAF) cancelAnimationFrame(_coinRollRAF);
-  valEl.classList.remove('reel-up', 'reel-down', 'flash-up', 'flash-down');
-  void valEl.offsetWidth;
-  valEl.classList.add(up ? 'reel-up' : 'reel-down'); // spinning reel while counting
-  const dur = Math.min(1100, Math.max(550, Math.abs(target - start) * 6 + 450));
-  const t0 = performance.now();
-  const step = (now) => {
-    const p = Math.min(1, (now - t0) / dur);
-    const eased = 1 - Math.pow(1 - p, 3); // ease-out → decelerates like a reel settling
-    valEl.textContent = Math.round(start + (target - start) * eased);
-    if (p < 1) { _coinRollRAF = requestAnimationFrame(step); return; }
-    valEl.textContent = target;
-    valEl.classList.remove('reel-up', 'reel-down');
-    valEl.classList.add(up ? 'flash-up' : 'flash-down'); // settle: green up / red down
-    setTimeout(() => valEl.classList.remove('flash-up', 'flash-down'), 700);
-    _coinRollRAF = null;
-  };
-  _coinRollRAF = requestAnimationFrame(step);
+// Apply the rank to a money badge: the #N chip + the gold/silver/bronze frame colour. Pops
+// the chip when the rank changes (so a rank-up reads at the end of the money roll).
+function setBadgeRank(b, rank) {
+  if (!b) return;
+  b.classList.remove('rank-1', 'rank-2', 'rank-3');
+  const valid = typeof rank === 'number' && rank > 0;
+  if (rank === 1) b.classList.add('rank-1');
+  else if (rank === 2) b.classList.add('rank-2');
+  else if (rank === 3) b.classList.add('rank-3');
+  const chip = b.querySelector('.coin-rank');
+  if (!chip) return;
+  const txt = valid ? `#${rank} ` : '';
+  const changed = chip.textContent !== txt;
+  chip.textContent = txt;
+  if (changed && valid) { chip.style.animation = 'none'; void chip.offsetWidth; chip.style.animation = 'dice-pop 0.45s cubic-bezier(.2,1.4,.5,1)'; }
 }
 
-// Roll the badge to this roll's final weekly balance — called the moment a landing tile's
-// coin change is revealed (gain/loss text + particles), so the number moves in sync.
+// Generic slot-machine count on a number element: roll from its current value to `target`
+// with a reel motion + a green/red settle flash. Returns a promise that resolves on settle.
+// Per-element RAF (stored on the node) so several can roll concurrently (e.g. both duelists).
+function slotRollCoins(valEl, target, opts = {}) {
+  if (!valEl || typeof target !== 'number') return Promise.resolve();
+  const start = parseInt((valEl.textContent || '').replace(/[^\d-]/g, ''), 10) || 0;
+  if (valEl._rollRAF) cancelAnimationFrame(valEl._rollRAF);
+  const up = target >= start;
+  const changed = start !== target;
+  valEl.classList.remove('reel-up', 'reel-down', 'flash-up', 'flash-down');
+  void valEl.offsetWidth;
+  if (changed) valEl.classList.add(up ? 'reel-up' : 'reel-down');
+  const dur = opts.dur || Math.min(1100, Math.max(550, Math.abs(target - start) * 6 + 450));
+  return new Promise((resolve) => {
+    if (!changed) { resolve(); return; }
+    const t0 = performance.now();
+    const step = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      const eased = 1 - Math.pow(1 - p, 3); // ease-out → decelerates like a reel settling
+      valEl.textContent = Math.round(start + (target - start) * eased);
+      if (p < 1) { valEl._rollRAF = requestAnimationFrame(step); return; }
+      valEl.textContent = target;
+      valEl.classList.remove('reel-up', 'reel-down');
+      valEl.classList.add(up ? 'flash-up' : 'flash-down'); // settle: green up / red down
+      setTimeout(() => valEl.classList.remove('flash-up', 'flash-down'), 700);
+      valEl._rollRAF = null;
+      resolve();
+    };
+    valEl._rollRAF = requestAnimationFrame(step);
+  });
+}
+
+// Roll the strip badge to this roll's final weekly balance, then REFRESH the rank chip/frame
+// to the post-roll rank — called the moment a landing tile's coin change is revealed.
+function animateWeeklyCoinsTo(target, finalRank) {
+  const valEl = document.querySelector('#strip-coins .coin-val');
+  if (!valEl) return;
+  slotRollCoins(valEl, target).then(() => {
+    if (finalRank !== undefined) setBadgeRank(document.getElementById('strip-coins'), finalRank);
+  });
+}
 function bumpWeekly(event) {
-  if (event && typeof event.weeklyCoins === 'number') animateWeeklyCoinsTo(event.weeklyCoins);
+  if (event && typeof event.weeklyCoins === 'number') {
+    const finalRank = (typeof event.weeklyRank === 'number') ? event.weeklyRank : undefined;
+    animateWeeklyCoinsTo(event.weeklyCoins, finalRank);
+  }
 }
 
 // Deterministic per-viewer name colour (hash → bright HSL), so you can tell at a glance
@@ -840,6 +867,10 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
       // banner drops the "💰X" to avoid showing it twice.
       const duelGainCard = !!event.cardActivation && !event.duel.defenderCard;
       const atkSkin = (typeof skinFor === 'function') ? skinFor(event.twitchId, event.skin) : null;
+      // The attacker's rank before/after rides the top-level payload — hand it to the duel
+      // so its money/rank badge can refresh the same as the strip.
+      event.duel.attackerRankBefore = event.weeklyRankBefore;
+      event.duel.attackerRank = event.weeklyRank;
       await animateDuel(event.duel, displayName, profileImage, onDuelResolved, duelGainCard, atkSkin);
       if (event.duel.defenderProtected) {
         const d = event.duel.defenderProtected;

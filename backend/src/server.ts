@@ -463,6 +463,10 @@ async function processRoll(
   const tile = BOARD[newPos];
   const effect = resolveTileEffect(tile);
 
+  // Rank ENTERING this roll (DB still holds pre-roll coins) → the overlay shows this first,
+  // then refreshes to the post-roll rank once the money badge finishes its slot-roll.
+  const weeklyRankBefore = getWeeklyRank(twitchId);
+
   let newCoins = viewer.coins;
   let newWeeklyCoins = viewer.weekly_coins;
   let newSkipNext = 0;
@@ -556,11 +560,17 @@ async function processRoll(
       const protectionEngaged = attackerOutrolled && ownsDuelProtect;
       const win = attackerOutrolled && !ownsDuelProtect;
       let amount = win ? Math.floor((oppViewer?.coins ?? 0) * 0.25) : 0;
+      const defenderCoinsBefore = oppViewer?.weekly_coins ?? 0; // weekly balances → both sides' money slot-rolls on the duel screen
+      const defenderRankBefore = getWeeklyRank(opp.twitch_id);
+      let defenderCoins = defenderCoinsBefore;
+      let defenderRank = defenderRankBefore;
       if (win && amount > 0) {
         // Both sides' cards activate: defender's loss card softens the hit, attacker's
         // gain card boosts the steal.
         const defCC = cardCoins(opp.twitch_id, -amount);
         adjustCoins(opp.twitch_id, defCC.coins);   // rival loses (after their loss cards)
+        defenderCoins = Math.max(0, defenderCoinsBefore + defCC.coins);
+        defenderRank = getWeeklyRank(opp.twitch_id); // rank AFTER the rival's loss
         const atkCC = cardCoins(twitchId, amount);
         if (atkCC.activated) cardActivation = atkCC.activated;
         amount = atkCC.coins;                       // roller gains (after their gain cards)
@@ -571,6 +581,11 @@ async function processRoll(
         opponent: { displayName: opp.display_name, profileImage: opp.profile_image },
         opponentSkin: oppViewer?.skin ?? null,    // the rival's animal (for the duel sprites)
         attackerDie, defenderDie, win, amount,
+        // Weekly money + rank before/after for BOTH duelists → the duel screen shows the same
+        // rank+money badge as the strip and slot-rolls/refreshes them concurrently. The
+        // attacker's ranks are filled in from the top-level payload (post-roll) in the overlay.
+        attackerCoinsBefore: viewer.weekly_coins, attackerCoins: newWeeklyCoins,
+        defenderCoinsBefore, defenderCoins, defenderRankBefore, defenderRank,
         defenderProtected: protectionEngaged ? effectLabel('duel-protect') : null,
         defenderCard: protectionEngaged ? eventCard('duel-protect') : null,
       };
@@ -800,7 +815,8 @@ async function processRoll(
     newCoins,
     weeklyCoinsBefore: viewer.weekly_coins, // pre-roll weekly balance → badge starts here…
     weeklyCoins: newWeeklyCoins,            // …then slot-rolls to this final value after landing
-    weeklyRank: getWeeklyRank(twitchId),    // post-roll weekly rank → money-badge "#N" + frame colour
+    weeklyRankBefore,                       // rank shown at the START (pre-roll)…
+    weeklyRank: getWeeklyRank(twitchId),    // …then the badge refreshes to THIS post-roll rank on settle
     skin: viewer.skin ?? null,              // chosen Fat Animal (null = profile-pic-only)
     newLaps,
     newDice,
@@ -984,12 +1000,18 @@ app.get('/api/test/duel', async (req: any) => {
     dice, fromTile, toTile: target, passedStart: false, effect: resolveTileEffect(BOARD[target]),
     newCoins: viewer.coins + amount, newLaps: 0, newDice: viewer.daily_dice + viewer.watch_dice,
     weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: Math.max(0, viewer.weekly_coins + amount),
+    weeklyRankBefore: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null, cardActivation,
     skin: q.myskin || viewer.skin || null,   // attacker's animal (?myskin= forces it without equipping)
     duel: {
       opponent: { displayName: oppName, profileImage: oppImg }, attackerDie, defenderDie, win, amount,
       opponentSkin: q.oppskin || (opp ? getViewer(opp.twitch_id)?.skin : null) || null, // ?oppskin= to force
+      // Weekly money + rank before/after for both sides (the test rival uses a 400 sample bankroll).
+      attackerCoinsBefore: viewer.weekly_coins, attackerCoins: Math.max(0, viewer.weekly_coins + amount),
+      defenderCoinsBefore: Math.max(0, oppCoins), defenderCoins: Math.max(0, oppCoins - amount),
+      defenderRankBefore: opp ? getWeeklyRank(opp.twitch_id) : null,
+      defenderRank: opp ? getWeeklyRank(opp.twitch_id) : null,
       defenderProtected: protectionEngaged ? effectLabel('duel-protect') : null,
       defenderCard: protectionEngaged ? eventCard('duel-protect') : null,
     },
