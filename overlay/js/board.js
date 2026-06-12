@@ -14,73 +14,82 @@ function initBoard(board) {
 // width regardless of the roll, so nobody can tell from the strip whether they'll move
 // 1 or 6. No tile-before is shown. The landing tile is `dice` steps in (index 1–6).
 const STRIP_FORWARD = 6;
+
+// Build ONE tile wrap (shadow + tile + any house/cafe drawn behind it). `isFrom` marks the
+// character's current tile (revealed; the forward tiles stay dimmed to hide the roll length).
+// Shared by buildTileStrip and appendStripTiles (the pan between throws).
+function makeStripTileWrap(tileId, stripIndex, isFrom) {
+  const tile = BOARD[tileId];
+
+  // Shadow (3D depth)
+  const shadow = document.createElement('div');
+  shadow.className = 'strip-tile-shadow';
+  shadow.style.background = tile.shadowColor;
+
+  // Tile
+  const el = document.createElement('div');
+  el.className = 'strip-tile';
+  el.dataset.stripIndex = stripIndex;
+  el.dataset.tileId = tileId;
+  el.style.background = tile.color;
+
+  const label = document.createElement('span');
+  label.textContent = tile.label;
+  el.appendChild(label);
+
+  // House tiles hide the 🏠 label — a house is drawn behind the tile instead.
+  if (tile.type === 'house') label.style.display = 'none';
+  // Jackpot tile shows a big 💰 money bag instead of a small icon.
+  if (tile.type === 'jackpot') label.classList.add('jackpot-label');
+  // Booster tile shows a big 🎴 card icon.
+  if (tile.type === 'booster') label.classList.add('booster-label');
+  // Cafe tile shows a big ☕ icon (until it's built/owned, when a storefront replaces it).
+  if (tile.type === 'cafe') label.classList.add('cafe-label');
+  // Duel tile shows a big ⚔️ icon. (distinct class — `.duel-label` is the overlay's
+  // WINNER label and is opacity:0, which would hide the tile icon.)
+  if (tile.type === 'duel') label.classList.add('duel-tile-label');
+
+  if (isFrom) el.classList.add('is-from', 'revealed');
+
+  // Wrap shadow + tile together
+  const wrap = document.createElement('div');
+  wrap.style.position = 'relative';
+  wrap.style.flexShrink = '0';
+  wrap.appendChild(shadow);
+  wrap.appendChild(el);
+
+  // Draw the house/cafe BEHIND the tile (owner badge when owned, "for sale" plot / ☕ icon
+  // otherwise). Persists across rolls via the HOUSES / CAFES maps.
+  if (tile.type === 'house' && typeof renderStripHouse === 'function') renderStripHouse(wrap, el, tileId);
+  if (tile.type === 'cafe' && typeof renderStripCafe === 'function') renderStripCafe(wrap, el, tileId);
+
+  return wrap;
+}
+
 function buildTileStrip(fromTile, toTile) {
   const strip = document.getElementById('tile-strip');
+  // A fresh strip always starts un-scrolled (the character's tile at the left anchor). Clearing
+  // any leftover camera-scroll transform here is what makes the between-throws swap seamless.
+  strip.style.transition = 'none';
+  strip.style.transform = 'none';
   strip.innerHTML = '';
-
-  const tileIndices = [];
   for (let i = 0; i <= STRIP_FORWARD; i++) {
-    tileIndices.push((fromTile + i) % BOARD_SIZE);
+    const tileId = (fromTile + i) % BOARD_SIZE;
+    strip.appendChild(makeStripTileWrap(tileId, i, i === 0));
   }
+  return STRIP_FORWARD + 1;
+}
 
-  // Build DOM
-  tileIndices.forEach((tileId, i) => {
-    const tile = BOARD[tileId];
-
-    // Shadow (3D depth)
-    const shadow = document.createElement('div');
-    shadow.className = 'strip-tile-shadow';
-    shadow.style.background = tile.shadowColor;
-
-    // Tile
-    const el = document.createElement('div');
-    el.className = 'strip-tile';
-    el.dataset.stripIndex = i;
-    el.dataset.tileId = tileId;
-    el.style.background = tile.color;
-
-    const label = document.createElement('span');
-    label.textContent = tile.label;
-    el.appendChild(label);
-
-    // House tiles hide the 🏠 label — a house is drawn behind the tile instead.
-    if (tile.type === 'house') label.style.display = 'none';
-    // Jackpot tile shows a big 💰 money bag instead of a small icon.
-    if (tile.type === 'jackpot') label.classList.add('jackpot-label');
-    // Booster tile shows a big 🎴 card icon.
-    if (tile.type === 'booster') label.classList.add('booster-label');
-    // Cafe tile shows a big ☕ icon (until it's built/owned, when a storefront replaces it).
-    if (tile.type === 'cafe') label.classList.add('cafe-label');
-    // Duel tile shows a big ⚔️ icon. (distinct class — `.duel-label` is the overlay's
-    // WINNER label and is opacity:0, which would hide the tile icon.)
-    if (tile.type === 'duel') label.classList.add('duel-tile-label');
-
-    // Only the character's own tile (index 0) starts revealed; the 6 forward tiles
-    // stay dimmed until hopped onto, so the roll length is hidden.
-    if (i === 0) el.classList.add('is-from', 'revealed');
-
-    // Wrap shadow + tile together
-    const wrap = document.createElement('div');
-    wrap.style.position = 'relative';
-    wrap.style.flexShrink = '0';
-    wrap.appendChild(shadow);
-    wrap.appendChild(el);
-
-    strip.appendChild(wrap);
-
-    // Draw the house BEHIND the tile (owner's avatar + name on the roof when owned,
-    // an empty "for sale" plot otherwise). It persists across rolls via HOUSES.
-    if (tile.type === 'house' && typeof renderStripHouse === 'function') {
-      renderStripHouse(wrap, el, tileId);
-    }
-    // Cafe tiles draw the built storefront + owner badge behind the tile when owned
-    // (an ☕ on the tile when not yet owned). Persists across rolls via CAFES.
-    if (tile.type === 'cafe' && typeof renderStripCafe === 'function') {
-      renderStripCafe(wrap, el, tileId);
-    }
-  });
-
-  return tileIndices.length;
+// Append `count` dimmed forward tiles to the RIGHT of the current strip, continuing the
+// board sequence after `afterTileId`. Used to extend the strip so a pan between throws has
+// fresh tiles to slide in from the side.
+function appendStripTiles(afterTileId, count) {
+  const strip = document.getElementById('tile-strip');
+  const base = strip.querySelectorAll('.strip-tile').length;
+  for (let k = 1; k <= count; k++) {
+    const tileId = (afterTileId + k) % BOARD_SIZE;
+    strip.appendChild(makeStripTileWrap(tileId, base + k - 1, false));
+  }
 }
 
 // ── Tile position measurement ─────────────────────────────────────────────────
@@ -105,14 +114,13 @@ function getStripTilePositions() {
 }
 
 // ── Reveal a tile (player has reached it) ────────────────────────────────────
-function revealStripTile(stripIndex) {
+// `isLanding` marks the destination tile (caller knows it — with the camera-scroll the strip
+// has extra appended tiles, so the old "second-to-last tile" heuristic no longer holds).
+function revealStripTile(stripIndex, isLanding) {
   const tileEls = document.querySelectorAll('.strip-tile');
   const el = tileEls[stripIndex];
   if (el) {
     el.classList.add('revealed');
-    if (stripIndex === tileEls.length - 2) {
-      // Landing tile
-      el.classList.add('landing');
-    }
+    if (isLanding) el.classList.add('landing');
   }
 }

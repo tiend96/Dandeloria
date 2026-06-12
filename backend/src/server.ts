@@ -11,6 +11,7 @@ import db from './db';
 import {
   getOrCreateViewer,
   getViewer,
+  getViewerByName,
   updateViewerState,
   getAllViewers,
   getWeeklyLeaderboard,
@@ -23,7 +24,10 @@ import {
   resetDiceByUsername,
   recordCardPull,
   getViewerCardCounts,
+  consumeCard,
   clearCardsByUsername,
+  clearCardsByTwitchId,
+  clearAllCards,
   wipeAllUsers,
   getHouse,
   getAllHouses,
@@ -73,6 +77,7 @@ import {
   WATCH_BONUS_INTERVAL_MINUTES,
   salaryFor,
   rollDice,
+  pickRankWeightedIndex,
   advancePosition,
   resolveTileEffect,
 } from './game';
@@ -163,16 +168,16 @@ function buildState() {
 }
 
 // Simulate the dice a viewer would have after one roll, for accurate test previews:
-// spend one die (watchtime first), then refund it on a roll-again tile.
+// spend one die (DAILY first), then refund it on a roll-again tile.
 function previewDiceAfterRoll(v: { daily_dice: number; watch_dice: number }, isRollAgain: boolean) {
   let daily = v.daily_dice;
   let watch = v.watch_dice;
-  const spentWatch = watch > 0;
-  if (spentWatch) watch -= 1;
-  else daily = Math.max(0, daily - 1);
+  const spentDaily = daily > 0;
+  if (spentDaily) daily -= 1;
+  else watch = Math.max(0, watch - 1);
   if (isRollAgain) {
-    if (spentWatch) watch = Math.min(watch + 1, DICE_CAP);
-    else daily = Math.min(daily + 1, DICE_CAP);
+    if (spentDaily) daily = Math.min(daily + 1, DICE_CAP);
+    else watch = Math.min(watch + 1, DICE_CAP);
   }
   return { daily, watch, total: daily + watch };
 }
@@ -213,12 +218,15 @@ function watchMinutesToNext(viewer: Viewer): number | null {
   return Math.max(1, Math.ceil(interval - progress));
 }
 
-function broadcastDice(twitchId: string): void {
-  const viewer = getViewer(twitchId);
+// !dice [name] — a player's dice. With no name → the requester; with `!dice name` / `!dice @name`
+// → that named player (resolved by login or display name; silent no-op if not found).
+function broadcastDice(requesterId: string, targetName?: string): void {
+  const viewer = targetName ? getViewerByName(targetName) : getViewer(requesterId);
   if (!viewer) return;
   const cap = diceCapFor(viewer);
   broadcast({
     type: 'dice-info',
+    twitchId: viewer.twitch_id,
     displayName: viewer.display_name,
     profileImage: viewer.profile_image ?? '',
     daily: viewer.daily_dice,
@@ -230,18 +238,21 @@ function broadcastDice(twitchId: string): void {
   });
 }
 
-// !money / !rank — this player's weekly rank, weekly coins, current balance, all-time money.
-function broadcastMoney(twitchId: string): void {
-  const viewer = getViewer(twitchId);
+// !money / !rank / !coins [name] — weekly rank, weekly coins, balance, all-time money. With no
+// name → the requester; with `!rank name` / `!rank @name` → that named player (resolved by login
+// or display name; silent no-op if not found).
+function broadcastMoney(requesterId: string, targetName?: string): void {
+  const viewer = targetName ? getViewerByName(targetName) : getViewer(requesterId);
   if (!viewer) return;
   broadcast({
     type: 'money-info',
+    twitchId: viewer.twitch_id,
     displayName: viewer.display_name,
     profileImage: viewer.profile_image ?? '',
     coins: viewer.coins,
     weeklyCoins: viewer.weekly_coins,
     lifetimeEarned: viewer.lifetime_earned,
-    rank: getWeeklyRank(twitchId),
+    rank: getWeeklyRank(viewer.twitch_id),
     totalPlayers: getPlayerCount(),
   });
 }
@@ -340,6 +351,19 @@ function handleSetSkin(twitchId: string, username: string, displayName: string, 
   recordEvent({ twitchId, displayName: viewer.display_name, type: 'skin', summary: `🐾 chose skin #${n} — ${animal.name}` });
 }
 
+// !<animal> — equip a skin by its NAME (e.g. !cat, !bunny). Resolves the key to its index and
+// reuses handleSetSkin. Unknown names are ignored (it's only called for real animal keys).
+function handleSetSkinByName(twitchId: string, username: string, displayName: string, profileImage: string, name: string): void {
+  const idx = getAnimals().findIndex((a) => a.key === name.toLowerCase());
+  if (idx < 0) return;
+  handleSetSkin(twitchId, username, displayName, profileImage, idx + 1);
+}
+
+// The animal-name commands (!cat, !bunny, …) — handed to setupTwitch so it can match them.
+function animalCommandNames(): string[] {
+  return getAnimals().map((a) => a.key);
+}
+
 // Open a booster: roll 1–3 cards (each independently, dupes allowed), record each, and
 // return the array payload the overlay fans out. `size`/`rarity` force the test previews.
 function openBooster(twitchId: string, opts: { size?: number; rarity?: number; cardId?: string } = {}) {
@@ -360,18 +384,23 @@ function openBooster(twitchId: string, opts: { size?: number; rarity?: number; c
 // the same redeem twice). Short window so intentional rapid rolls still queue.
 const ROLL_DEBOUNCE_MS = 350;
 const recentRolls = new Map<string, number>();
+// `!roll N` upper bound (a player can't realistically hold more than ~19 dice anyway; the
+// turn loop also stops the moment they run out). Guards against a silly `!roll 9999`.
+const MAX_ROLL_COUNT = 20;
 
+// One throw of a single die. Debounce lives in processTurn (the caller). `seq` tags this throw's
+// place within a multi-throw turn: `index` (0-based) and `multi` (is this a daily multi-roll?).
+// The broadcast adds a computed `last` (no daily dice remain after this throw → the turn ends),
+// which is what the overlay uses to keep the board UP between throws and drop it on the last.
+// Returns true if a roll happened (so processTurn can keep looping while daily dice remain),
+// false if the turn should stop (no dice / jailed-stay).
 async function processRoll(
   twitchId: string,
   username: string,
   displayName: string,
   profileImage: string,
-): Promise<void> {
-  // Debounce: ignore duplicate event deliveries arriving back-to-back
-  const lastRoll = recentRolls.get(twitchId) ?? 0;
-  if (Date.now() - lastRoll < ROLL_DEBOUNCE_MS) return;
-  recentRolls.set(twitchId, Date.now());
-
+  seq: { index: number; multi: boolean; count: number; phase: 'daily' | 'watch' } | null = null,
+): Promise<boolean> {
   const viewer = getOrCreateViewer(twitchId, username, displayName, profileImage);
 
   // ── First-timer welcome ─────────────────────────────────────────────────────
@@ -402,7 +431,7 @@ async function processRoll(
       profileImage: viewer.profile_image,
       minutesToNextWatch: watchMinutesToNext(viewer), // ~min to the next watch die (null = bucket full)
     });
-    return;
+    return false;
   }
 
   // ── Determine this turn's move ──────────────────────────────────────────────
@@ -419,7 +448,7 @@ async function processRoll(
     if (!escaped) {
       // Stay jailed this turn: spend one die, free them for next turn, show the bars.
       let nDaily = viewer.daily_dice, nWatch = viewer.watch_dice, nWelcome = viewer.welcome_dice;
-      if (nWatch > 0) nWatch -= 1; else if (nDaily > 0) nDaily -= 1; else nWelcome -= 1;
+      if (nDaily > 0) nDaily -= 1; else if (nWatch > 0) nWatch -= 1; else nWelcome -= 1;
       updateViewerState(twitchId, {
         coins: viewer.coins,
         weekly_coins: viewer.weekly_coins,
@@ -448,7 +477,7 @@ async function processRoll(
         newDice: nDaily + nWatch + nWelcome,
       });
       broadcast({ type: 'leaderboard', ...lbPayload() });
-      return;
+      return false;
     }
     // Escaped → free them; the `move` runs through the normal landing pipeline below.
     escapeInfo = { escapeDie };
@@ -494,8 +523,19 @@ async function processRoll(
   // Best-owned coin card applied to ANY +gain / -loss a player sees — tiles, gamble,
   // rent, jackpot, duel: everywhere money is taken or given. Passive (applies whenever
   // owned). `tid` lets it run for the roller OR the other side of a PvP transfer.
-  const cardCoins = (tid: string, delta: number) =>
-    applyCardEffects(delta, Object.keys(getViewerCardCounts(tid)));
+  const cardCoins = (tid: string, delta: number) => {
+    const res = applyCardEffects(delta, Object.keys(getViewerCardCounts(tid)));
+    // A coin card is CONSUMED the moment its effect fires (one-time use → leaves the inventory).
+    const fired = res.activated as { id?: string } | null;
+    if (fired && fired.id) consumeCard(tid, fired.id);
+    return res;
+  };
+  // Consume the (single) event card of a given effect kind from a viewer — used when an event
+  // card actually ENGAGES (duel-protect repels, 🗝️ steals, 🏡 blocks/breaks). One-time use.
+  const consumeKind = (tid: string, kind: Parameters<typeof eventCard>[0]) => {
+    const c = eventCard(kind) as { id?: string } | null;
+    if (c && c.id) consumeCard(tid, c.id);
+  };
 
   // Percent-tax tile: the loss is a share of the player's CURRENT coins (computed here,
   // since resolveTileEffect has no DB state). Then it flows through the SAME card +
@@ -548,7 +588,8 @@ async function processRoll(
     if (!rivals.length) {
       duel = { skipped: true };
     } else {
-      const opp: any = rivals[Math.floor(Math.random() * rivals.length)];
+      // rivals are sorted best-first (rank 1 = index 0); pick with a bias toward the top.
+      const opp: any = rivals[pickRankWeightedIndex(rivals.length)];
       const oppViewer = getViewer(opp.twitch_id);
       const attackerDie = rollDice();
       const defenderDie = rollDice();
@@ -558,6 +599,7 @@ async function processRoll(
       const ownsDuelProtect = ownsEffectKind(getViewerCardCounts(opp.twitch_id), 'duel-protect');
       const attackerOutrolled = attackerDie > defenderDie;
       const protectionEngaged = attackerOutrolled && ownsDuelProtect;
+      if (protectionEngaged) consumeKind(opp.twitch_id, 'duel-protect'); // shield used up
       const win = attackerOutrolled && !ownsDuelProtect;
       let amount = win ? Math.floor((oppViewer?.coins ?? 0) * 0.25) : 0;
       const defenderCoinsBefore = oppViewer?.weekly_coins ?? 0; // weekly balances → both sides' money slot-rolls on the duel screen
@@ -627,6 +669,8 @@ async function processRoll(
           stealCard: cardSteal ? eventCard('house-steal') : null,
           brokeCard: cardSteal && ownerProtected ? eventCard('house-protect') : null,
         };
+        if (cardSteal) consumeKind(twitchId, 'house-steal');                       // 🗝️ used up
+        if (cardSteal && ownerProtected) consumeKind(existing.owner_id, 'house-protect'); // 🏡 shattered
       } else {
         const baseAmount = Math.floor(viewer.coins * HOUSE_RENT_PERCENT);
         let amount = baseAmount;
@@ -642,6 +686,7 @@ async function processRoll(
           amount = paid;                              // report what the visitor paid
         }
         const protectBlocked = houseDie === HOUSE_STEAL_ROLL && ownerProtected;
+        if (protectBlocked) consumeKind(existing.owner_id, 'house-protect'); // 🏡 blocked a die-6 → used up
         house = {
           action: 'rent', tileId: newPos, die: houseDie, amount, owner, visitor: me,
           blockedBy: protectBlocked ? effectLabel('house-protect') : null,
@@ -677,6 +722,7 @@ async function processRoll(
         setCafeOwner(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
         // The 🗝️/🏡 clash only "engages" (and animates) when the key actually beat a shield.
         const overrode = cardSteal && ownerProtected;
+        if (overrode) { consumeKind(twitchId, 'house-steal'); consumeKind(existing.owner_id, 'house-protect'); }
         cafe = {
           action: 'steal', tileId: newPos, oldOwner, owner: me,
           forcedBy: overrode ? effectLabel('house-steal') : null,
@@ -685,6 +731,7 @@ async function processRoll(
         };
       } else {
         // 🏡 protected — the owner keeps their cafe; nothing is seized.
+        consumeKind(existing.owner_id, 'house-protect'); // 🏡 defended → used up
         cafe = {
           action: 'protected', tileId: newPos, owner: oldOwner, visitor: me,
           blockedBy: effectLabel('house-protect'), protectCard: eventCard('house-protect'),
@@ -759,13 +806,13 @@ async function processRoll(
   const newTotalTiles = viewer.total_tiles + dice;
   const newLaps = viewer.laps + lapsGained;
 
-  // Spend one die — watchtime first, daily second, the one-time welcome bag last.
+  // Spend one die — DAILY first, watchtime second, the one-time welcome bag last.
   let newDaily = viewer.daily_dice;
   let newWatch = viewer.watch_dice;
   let newWelcome = viewer.welcome_dice;
   let spentBucket: 'watch' | 'daily' | 'welcome';
-  if (newWatch > 0) { newWatch -= 1; spentBucket = 'watch'; }
-  else if (newDaily > 0) { newDaily -= 1; spentBucket = 'daily'; }
+  if (newDaily > 0) { newDaily -= 1; spentBucket = 'daily'; }
+  else if (newWatch > 0) { newWatch -= 1; spentBucket = 'watch'; }
   else { newWelcome -= 1; spentBucket = 'welcome'; }
 
   // A roll-again tile refunds the die to whichever bucket it was spent from (the
@@ -834,6 +881,20 @@ async function processRoll(
     gamble,
     jackpot,
     cardActivation,
+    // {index, multi, last} — `last` tells the overlay to keep the board UP between throws and drop
+    // it only on the final one. DAILY phase: the turn throws ALL daily dice, so `last` = "no daily
+    // dice remain" (a roll-again refund / property die bumps `newDaily` → keeps going). WATCH phase
+    // (`!roll N` once daily is gone): ends when the requested count is reached (`index >= count-1`)
+    // OR no dice remain (`newDice <= 0`). A single `!roll` (non-multi) is always `last`.
+    seq: seq
+      ? {
+          index: seq.index,
+          multi: seq.multi,
+          last: seq.multi
+            ? (seq.phase === 'daily' ? newDaily <= 0 : (newDice <= 0 || seq.index >= seq.count - 1))
+            : true,
+        }
+      : null,
   });
 
   // Push fresh leaderboard after every roll
@@ -862,6 +923,56 @@ async function processRoll(
     summary: bits.join('  ·  '),
     detail: { dice, fromTile, toTile: newPos, net, salary, newCoins, newWeeklyCoins },
   });
+  return true; // a roll happened → processTurn may continue the turn
+}
+
+// ── A full TURN (one redeem / !roll / chat command) ───────────────────────────
+// TWO PHASES:
+//   • DAILY phase — if the player has daily dice, a `!roll` (or `!roll N`) ALWAYS throws ALL of
+//     them in one seamless multi-throw turn; `count` is IGNORED here. (A roll-again refund /
+//     property die tops the daily bucket back up, so the phase naturally continues.)
+//   • WATCH phase — once daily dice are gone, `count` governs the watch/welcome dice: `!roll` = 1
+//     die, `!roll N` / `!rollN` = up to N dice. A redeem is always count 1.
+// Multi-throws play as one sequence — the overlay keeps the board UP between throws, drops it on
+// the last. Debounce lives here so the rapid per-throw loop isn't swallowed (it only guards
+// duplicate external deliveries).
+async function processTurn(
+  twitchId: string,
+  username: string,
+  displayName: string,
+  profileImage: string,
+  count = 1,
+): Promise<void> {
+  const lastRoll = recentRolls.get(twitchId) ?? 0;
+  if (Date.now() - lastRoll < ROLL_DEBOUNCE_MS) return;
+  recentRolls.set(twitchId, Date.now());
+
+  count = Math.max(1, Math.min(Math.floor(count) || 1, MAX_ROLL_COUNT));
+  const v = getOrCreateViewer(twitchId, username, displayName, profileImage);
+
+  // DAILY phase: throw the WHOLE daily bucket (count ignored). `multi: true` so the board stays up.
+  if (v.daily_dice > 0) {
+    for (let index = 0; index < 60; index++) { // hard cap as a safety net
+      const cur = getViewer(twitchId);
+      if (!cur || cur.daily_dice <= 0) break;
+      const rolled = await processRoll(twitchId, username, displayName, profileImage, { index, multi: true, count: 0, phase: 'daily' });
+      if (!rolled) break; // no dice / failed jail-escape ends the turn early
+    }
+    return;
+  }
+
+  // WATCH/WELCOME phase: `count` throws, stopping early the moment the player runs out.
+  const multi = count > 1;
+  for (let index = 0; index < count; index++) {
+    // After the first throw, stop silently once the watch/welcome dice run out. (The first throw
+    // always runs so processRoll can show the no-dice popup if they had none to begin with.)
+    if (index > 0) {
+      const cur = getViewer(twitchId);
+      if (!cur || cur.watch_dice + cur.welcome_dice <= 0) break;
+    }
+    const rolled = await processRoll(twitchId, username, displayName, profileImage, { index, multi, count, phase: 'watch' });
+    if (!rolled) break;
+  }
 }
 
 // ── Fastify setup ────────────────────────────────────────────────────────────
@@ -891,7 +1002,7 @@ app.register(async (instance: FastifyInstance) => {
 // OAuth routes
 app.get('/auth/login', async (_req: any, reply: any) => {
   const { authUrl } = await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, {
-    onRoll: processRoll,
+    onRoll: processTurn,
     onLeaderboard: broadcastShowLeaderboard,
     onReset: handleResetCommand,
     onInventory: broadcastInventory,
@@ -903,6 +1014,8 @@ app.get('/auth/login', async (_req: any, reply: any) => {
     onRules: broadcastRules,
     onSkins: broadcastSkins,
     onSetSkin: handleSetSkin,
+    onSetSkinByName: handleSetSkinByName,
+    skinNames: animalCommandNames(),
   });
   if (authUrl) return reply.redirect(authUrl);
   return { status: 'already authenticated' };
@@ -912,7 +1025,7 @@ app.get('/auth/callback', async (req: any, reply: any) => {
   const code = (req.query as any).code as string;
   await exchangeCode(CLIENT_ID, CLIENT_SECRET, code);
   await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, {
-    onRoll: processRoll,
+    onRoll: processTurn,
     onLeaderboard: broadcastShowLeaderboard,
     onReset: handleResetCommand,
     onInventory: broadcastInventory,
@@ -924,17 +1037,20 @@ app.get('/auth/callback', async (req: any, reply: any) => {
     onRules: broadcastRules,
     onSkins: broadcastSkins,
     onSetSkin: handleSetSkin,
+    onSetSkinByName: handleSetSkinByName,
+    skinNames: animalCommandNames(),
   });
   return reply.redirect('/?auth=success');
 });
 
-// Test roll endpoint (works without Twitch)
+// Test roll endpoint (works without Twitch). `?count=N` simulates `!roll N` (default 1).
 app.get('/api/roll', async (req: any, _reply: any) => {
   const q = req.query as Record<string, string>;
   const username = q.username ?? 'TestViewer';
   const twitchId = q.twitchId ?? `test_${username.toLowerCase()}`;
   const profileImage = q.profileImage ?? '';
-  await processRoll(twitchId, username.toLowerCase(), username, profileImage);
+  const count = q.count ? Number(q.count) : 1;
+  await processTurn(twitchId, username.toLowerCase(), username, profileImage, count);
   return { ok: true };
 });
 
@@ -1567,7 +1683,7 @@ app.get('/api/test/dice', async (req: any) => {
   const username = q.username ?? 'TestViewer';
   const twitchId = `test_${username.toLowerCase()}`;
   getOrCreateViewer(twitchId, username.toLowerCase(), username, q.profileImage ?? ''); // ensure it exists so the popup always shows
-  broadcastDice(twitchId);
+  broadcastDice(twitchId, q.target); // ?target=Name → simulate `!dice Name`
   return { ok: true };
 });
 
@@ -1588,7 +1704,7 @@ app.get('/api/test/money', async (req: any) => {
   const username = ((req.query as any).username as string) ?? 'TestViewer';
   const twitchId = `test_${username.toLowerCase()}`;
   getOrCreateViewer(twitchId, username.toLowerCase(), username, ((req.query as any).profileImage as string) ?? '');
-  broadcastMoney(twitchId);
+  broadcastMoney(twitchId, (req.query as any).target as string | undefined); // ?target=Name → simulate `!rank Name`
   return { ok: true };
 });
 
@@ -1619,6 +1735,17 @@ app.get('/api/test/skin', async (req: any) => {
   const q = req.query as Record<string, string>;
   const username = q.username ?? 'TestViewer';
   const twitchId = `test_${username.toLowerCase()}`;
+  // Equip by NAME (?key=cat — mirrors the `!cat` chat command) or by index (?n=3).
+  // ?key=off/none/clear or ?n=off/0 clears back to the profile picture.
+  if (q.key !== undefined) {
+    if (q.key === 'off' || q.key === 'none' || q.key === 'clear' || q.key === '') {
+      handleSetSkin(twitchId, username.toLowerCase(), username, q.profileImage ?? '', 0);
+      return { ok: true, skin: null };
+    }
+    const exists = getAnimals().some((a) => a.key === q.key.toLowerCase());
+    handleSetSkinByName(twitchId, username.toLowerCase(), username, q.profileImage ?? '', q.key);
+    return exists ? { ok: true, skin: q.key.toLowerCase() } : { ok: false, error: `no animal "${q.key}"` };
+  }
   const n = (q.n === 'off' || q.n === 'clear') ? 0 : Number(q.n ?? 1);
   handleSetSkin(twitchId, username.toLowerCase(), username, q.profileImage ?? '', n);
   const a = getAnimalByIndex(n);
@@ -1816,6 +1943,21 @@ app.get('/api/admin/clear-cafes', async () => {
   return { ok: true };
 });
 
+// Gift EVERY viewer a booster pack at the SAME odds as landing on a booster tile (size 1–3
+// @ 65/25/10, rarity-weighted) — runs in the BACKGROUND: it only records the pulls in the DB
+// (recordCardPull via openBooster), with NO `roll` broadcast / overlay animation.
+app.get('/api/admin/gift-booster', async () => {
+  const viewers = getAllViewers();
+  let players = 0, cards = 0;
+  for (const v of viewers) {
+    const res = openBooster(v.twitch_id); // rolls + records; payload ignored (nothing broadcast)
+    players++;
+    cards += res.cards.length;
+  }
+  recordEvent({ type: 'admin', summary: `🎁 Gifted a booster pack to ${players} player(s) — ${cards} cards (dashboard)` });
+  return { ok: true, players, cards };
+});
+
 // Grant a specific card to a viewer by username (test helper — for trying event cards)
 app.get('/api/admin/give-card', async (req: any) => {
   const q = req.query as Record<string, string>;
@@ -1831,10 +1973,18 @@ app.get('/api/admin/give-card', async (req: any) => {
 
 // Wipe a specific viewer's card inventory by username (test helper)
 app.get('/api/admin/clear-cards', async (req: any) => {
-  const username = (req.query as any).username as string;
-  if (!username) return { ok: false, error: 'missing username' };
-  const found = clearCardsByUsername(username);
-  return { ok: true, found };
+  const q = req.query as Record<string, string>;
+  // Prefer twitchId (the dashboard has it per row); fall back to username (test panel).
+  if (q.twitchId) return { ok: true, found: clearCardsByTwitchId(q.twitchId) };
+  if (!q.username) return { ok: false, error: 'missing username or twitchId' };
+  return { ok: true, found: clearCardsByUsername(q.username) };
+});
+
+// Wipe EVERY player's card collection (keeps the players). Silent — no overlay.
+app.get('/api/admin/clear-all-cards', async () => {
+  const removed = clearAllCards();
+  recordEvent({ type: 'admin', summary: `🗑️ Cleared ALL card collections (${removed} rows) via dashboard` });
+  return { ok: true, removed };
 });
 
 // Reset a specific viewer's dice by username (test helper)
@@ -1869,7 +2019,7 @@ async function start(): Promise<void> {
 
   if (CLIENT_ID && BROADCASTER_ID) {
     const result = await setupTwitch(CLIENT_ID, CLIENT_SECRET, BROADCASTER_ID, REWARD_ID, REWARD_TITLE, {
-    onRoll: processRoll,
+    onRoll: processTurn,
     onLeaderboard: broadcastShowLeaderboard,
     onReset: handleResetCommand,
     onInventory: broadcastInventory,
@@ -1881,6 +2031,8 @@ async function start(): Promise<void> {
     onRules: broadcastRules,
     onSkins: broadcastSkins,
     onSetSkin: handleSetSkin,
+    onSetSkinByName: handleSetSkinByName,
+    skinNames: animalCommandNames(),
   });
     if (!result.isReady) {
       console.log(`\n⚠️  Twitch not authorized yet.`);

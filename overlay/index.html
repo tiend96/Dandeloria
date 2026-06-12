@@ -45,9 +45,14 @@
               <!-- Player frame/skin. No src = NO frame (just the round avatar) — the
                    default for new users. Equip one with setStripFrame('frame-xyz.svg'). -->
               <img id="strip-frame" alt="" />
+              <!-- Golden glow halo — BEHIND the animal, only for a Top-rank player with a
+                   skin (#strip-token.has-animal.gold-rank). -->
+              <div id="strip-flame"></div>
               <!-- Animated Fat Animal sprite (background-image swapped per frame). Shown only
                    when the player has chosen a skin (#strip-token.has-animal). -->
               <div id="strip-animal"></div>
+              <!-- Sparkle glitter — IN FRONT of the animal, Top-rank + skin only. -->
+              <div id="strip-sparkles"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
             </div>
           </div>
         </div>

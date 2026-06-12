@@ -312,11 +312,11 @@
   <h2>Skins / Characters (🐾 !skins)</h2>
   <div class="row">
     <button class="btn-purple" onclick="showSkins()">🐾 !skins (chooser)</button>
-    <input id="skin-n" type="number" min="1" max="10" value="1" style="width:64px">
-    <button class="btn-green" onclick="pickSkin()">✅ !skin&lt;N&gt; (equip)</button>
-    <button class="btn-gray"  onclick="clearSkin()">🚫 !skin0 (clear → profile pic)</button>
+    <input id="skin-name" type="text" value="cat" placeholder="cat" style="width:96px">
+    <button class="btn-green" onclick="pickSkin()">✅ !&lt;animal&gt; (equip)</button>
+    <button class="btn-gray"  onclick="clearSkin()">🚫 !skinoff (clear → profile pic)</button>
   </div>
-  <p class="hint">Pick one of the "naked" Fat Animals as your board character. <strong>!skins</strong> opens the left-docked chooser (idle preview + the <code>!skinN</code> to type under each). <strong>Equip</strong> then <strong>roll</strong> (top of page) to see the animal idle/jump on the strip; <strong>clear</strong> goes back to just the profile picture. Equip a skin then run a <strong>Duel</strong> below to see the punch/throw + hurt/dead. New players have NO animal by default.</p>
+  <p class="hint">Pick one of the "naked" Fat Animals as your board character. <strong>!skins</strong> opens the left-docked chooser, and each animal is equipped by its <strong>name</strong> — <code>!cat</code>, <code>!bunny</code>, <code>!foxy</code>, … (<code>!skin&lt;N&gt;</code> still works). <strong>Equip</strong> then <strong>roll</strong> (top of page) to see the animal idle/jump on the strip; <strong>clear</strong> (<code>!skinoff</code>) goes back to just the profile picture. Equip a skin then run a <strong>Duel</strong> below to see the punch/throw + hurt/dead. New players have NO animal by default.</p>
 </div>
 
 <hr>
@@ -523,11 +523,10 @@
   function showMap()    { api(`/api/test/map?username=${encodeURIComponent(currentUser())}`); }
   function showRules()  { api('/api/test/rules'); }
 
-  // Skins / characters (the !skins / !skinN commands)
+  // Skins / characters (the !skins chooser + !<animal> equip commands)
   function showSkins()  { api(`/api/test/skins?username=${encodeURIComponent(currentUser())}`); }
-  function setSkin(n)   { api(`/api/test/skin?username=${encodeURIComponent(currentUser())}&n=${n}`); }
-  function pickSkin()   { setSkin(document.getElementById('skin-n').value || 1); }
-  function clearSkin()  { setSkin(0); }
+  function pickSkin()   { const k = (document.getElementById('skin-name').value || 'cat').trim(); api(`/api/test/skin?username=${encodeURIComponent(currentUser())}&key=${encodeURIComponent(k)}`); }
+  function clearSkin()  { api(`/api/test/skin?username=${encodeURIComponent(currentUser())}&key=off`); }
 
   function setVol(v) {
     document.getElementById('vol-label').textContent = Math.round(v * 100) + '%';

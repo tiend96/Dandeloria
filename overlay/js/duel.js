@@ -192,12 +192,11 @@ async function animateDuel(duel, attackerName, attackerImg, onResolved, cardWill
   atkSide.style.transition = 'transform 0.1s ease-out';
   atkSide.style.transform = `translateX(${lungeX}px) scale(1.0)`; // holds at impact (inline)
 
-  // ── The winner throws/punches; the loser is hit (hurt → dead). Projectile arcs across. ──
+  // ── The winner throws/punches; the loser is hit (hurt → dead). No projectile spawn —
+  // just the melee punch/tackle animation. ──
   const winnerSp = duel.win ? atkSp : defSp, loserSp = duel.win ? defSp : atkSp;
   const winnerSide = duel.win ? atkSide : defSide, loserSide = duel.win ? defSide : atkSide;
-  const winnerSkin = duel.win ? attackerSkin : duel.opponentSkin;
   if (winnerSp) winnerSp.play('throw', { fps: 16 });
-  _throwDuelObject(winnerSide, loserSide, winnerSkin);
   if (loserSp) loserSp.play('hurt', { fps: 16 });
 
   if (duel.win) {

@@ -27,6 +27,11 @@ npm start                # tsx, no watch — LIVE STREAM ONLY (real player DB)
 There is no test framework. Verify changes via the overlay + `test.html` + the `/api/*` endpoints below.
 A few headless Puppeteer/db verification helpers live in `backend/scripts/` (dev-only, not part of the app).
 
+> **ALWAYS RELEASE PORT 3000 when done.** Any dev server / Puppeteer verification run that starts
+> the backend MUST be stopped afterwards so port 3000 is free for the user (a leftover `node`
+> process holding it causes `EADDRINUSE`). On Windows:
+> `Get-NetTCPConnection -LocalPort 3000 -State Listen | Select -Expand OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force }`
+
 ### Twitch setup (optional — test mode works without it)
 1. Copy `backend\.env.example` → `backend\.env`, fill `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`,
    `TWITCH_BROADCASTER_ID` (numeric), optionally `TWITCH_REWARD_ID`.
@@ -56,8 +61,9 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   on your OWN house/cafe, instead of coins), the percent-tax knob
   `TAX_PERCENT_SHARE` (0.25), the Cafe knobs `CAFE_TOLL_PERCENT` (0.07) + `CAFE_TOLL_MIN`
   (5) + `CAFE_TOLL_CAP` (50), the Gamble knobs
-  `GAMBLE_OUTCOMES` (die→% of coins) + `GAMBLE_MIN_GAIN` (40), and the Jackpot knobs `JACKPOT_MIN`
-  (250 floor/reseed) + `JACKPOT_TAX_SHARE` (1.0). `duel`/`house`/`cafe`/`gamble`/`jackpot`/`tax-percent`
+  `GAMBLE_OUTCOMES` (die→% of coins) + `GAMBLE_MIN_GAIN` (40), the Jackpot knobs `JACKPOT_MIN`
+  (250 floor/reseed) + `JACKPOT_TAX_SHARE` (1.0), and the Duel knob `DUEL_RANK_BIAS` (1 — rank-weighting
+  of the rival pick; `pickRankWeightedIndex`). `duel`/`house`/`cafe`/`gamble`/`jackpot`/`tax-percent`
   resolve their full effect in `processRoll` (they need DB state / current coins / a second die);
   `resolveTileEffect` only returns the base label for them.
 - **`cards.ts`** — pure card data/logic. `CARDS` (10 cards: 3×1★ / 2×2★ / 2×3★ / 2×4★ / 1×5★; each
@@ -90,18 +96,24 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   does NOT migrate an existing `data/game.db` — new columns need a guarded `ALTER TABLE ... ADD
   COLUMN` (there's a `PRAGMA table_info` block near the top that did exactly this for the dice buckets
   and the `skin` column). `setViewerSkin(twitchId, skin)` persists the chosen animal (null = clear).
-- **`twitch.ts`** — Twurple auth (`RefreshingAuthProvider`) + EventSub WS. Chat commands: `!roll`,
-  `!leaderboard`, `!reset <user>` (broadcaster-only), `!dice`, `!cards`/`!inventory`, `!collection`,
-  `!skins` (open the chooser) + `!skin<N>` / `!skin0`/`!skinoff` (equip/clear an animal)
-  — each dispatched via a callback threaded in from `server.ts` (`onSkins`/`onSetSkin`). Add new commands in
-  `onChannelChatMessage` + a new callback param. **Channel-points → roll**: `onChannelRedemptionAdd`
+- **`twitch.ts`** — Twurple auth (`RefreshingAuthProvider`) + EventSub WS. Avatar lookups go through a
+  cached `getAvatar()` (≤1 Helix call/user/30min, never throws) so a rate-limited lookup can't drop a
+  command. Chat commands: `!roll` / **`!roll N`** / **`!rollN`** (matched by `/^!roll\s*(\d*)$/`; throws ALL
+  daily dice if any, else N watch dice — N defaults to 1; see **Dice economy**),
+  `!leaderboard`, `!reset <user>` (broadcaster-only), `!dice [name]`, `!money`/`!rank`/`!coins [name]`
+  (the last two accept an optional **`name`** / **`@name`** to show ANOTHER player's stats — resolved by
+  login or display name via `getViewerByName`, silent no-op if unknown), `!cards`/`!inventory`, `!collection`,
+  `!skins` (open the chooser) + **`!<animal>`** (e.g. `!cat`/`!bunny`, the main way — matched against the
+  `skinNames` list passed into `setupTwitch`) + `!skin<N>` (still works) / `!skin0`/`!skinoff` (clear)
+  — each dispatched via a callback threaded in from `server.ts` (`onSkins`/`onSetSkin`/`onSetSkinByName`).
+  Add new commands in `onChannelChatMessage` + a new callback param. **Channel-points → roll**: `onChannelRedemptionAdd`
   (all rewards) fires `onRoll` when the reward matches — exact `TWITCH_REWARD_ID` if set, else any
   reward whose title contains `TWITCH_REWARD_TITLE` (default "roll"). `listRewards()` / `createRollReward()`
   back the `/api/twitch/rewards` and `/api/twitch/create-roll-reward` endpoints (the latter needs the
   `channel:manage:redemptions` scope → re-auth at `/auth/login`).
 - **`cron.ts`** — `node-cron` jobs. node-cron does NOT fire missed schedules, so daily grant and
   season reset use **persistent catch-up** keyed off `meta`: on startup AND at the `DAILY_GRANT_HOUR`
-  tick, `maybeResetSeason()` (zero coins+dice on a new week — Monday 10am) runs first, then
+  tick, `maybeResetSeason()` (zero coins+dice + re-arm the welcome on a new week — Monday 10am) runs first, then
   `maybeGrantDaily()` (+3, capped). Both stamp their period so they fire once and survive restarts.
   Plus a **1-min** chatter poll awarding watchtime dice (`+POLL_MINUTES` progress per poll, a die per 30
   min present, cap 6) — `POLL_MINUTES`/the cron expr must stay in sync.
@@ -117,11 +129,12 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
 
 ### Dashboard (`overlay/dashboard.html`) + the event log
 - **`dashboard.html`** — the private operator dashboard (NOT an OBS source). Tabs: **Players** (live
-  ranked table from `/api/players`), **History** (human-readable activity log from `/api/history`, live
-  poll), **Board** editor (reorder ▲▼ / insert / delete / edit type-label-color-coins → `PUT /api/config/board`,
-  applies live), **Cards** editor (name/art/rarity/effect → `PUT /api/config/cards`), **Tunables**
-  (`PUT /api/config/tunables`), and **Test controls** (the existing `test.html` embedded in an iframe).
-  `test.html` stays the standalone control panel (with a link up to the dashboard).
+  ranked table from `/api/players` — each row has a 🎴 **view cards** + 🗑️ **clear cards** action, and the
+  tab header has the **card-economy buttons**: 🎁 give everyone 1 pack (no wipe) / 🗑️ clear ALL cards), **History** (human-readable activity log from `/api/history`, live poll), **Board**
+  editor (reorder ▲▼ / insert / delete / edit type-label-color-coins → `PUT /api/config/board`, applies live),
+  **Cards** editor (name/art/rarity/effect → `PUT /api/config/cards`), **Tunables** (`PUT /api/config/tunables`),
+  and **Test controls** (the legacy `test.html` embedded in an iframe). The **card viewer** (`#card-viewer`
+  modal) renders a player's inventory or collection book inline from `/api/inventory` / `/api/collection`.
 - **Event log** — `events` table in db.ts (`recordEvent`/`getRecentEvents`). `processRoll` writes one
   human-readable summary per roll (e.g. `🎲5 → 💰 (#12) · 💰 JACKPOT +618 · 🍀 Lucky +25% · = 💰768 (#3)`);
   admin config edits log too. `/api/history?limit=&type=&user=&afterId=` (afterId = poll only new rows).
@@ -141,8 +154,18 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   and updates the dice badges (`popBadge`). `showDiceInfo` renders the **`!dice` left popup**
   (`#dice-popup`: avatar + a row of 🎲 symbols, capped at 12 then `+N`, + a bucket breakdown). The
   player-frame helper `setStripFrame(file)` lives here (default = no frame).
-- **`js/board.js`** — tile strip (`buildTileStrip`, `initBoard`).
-- **`js/animation.js`** — dice spin/land, token hop/jump, jail bars, `showEffectResult` + `EFFECT_COLORS`.
+- **`js/board.js`** — tile strip (`buildTileStrip`, `initBoard`, `makeStripTileWrap`, `appendStripTiles`).
+  `buildTileStrip` resets the strip's scroll transform so the between-throws swap is seamless.
+- **`js/animation.js`** — dice spin/land, jail bars, `showEffectResult` + `EFFECT_COLORS`. (`hopTokenAcrossStrip`
+  here is the legacy scroll-hop, now only used by the dead-code jail-attempt.)
+- **Camera (board scroll), in `main.js`** — a **dead-zone follow camera** drives the hop. The character
+  WALKS right across the left half freely; once it reaches the **middle** (`CAM_LOCK` = 3) the board scrolls
+  to keep it there (road always ahead). State (`_camScroll`/`_camCharDom`/`_camScreenIdx`/`_camPositions`)
+  **persists across the throws of a turn**, so a multi-roll accumulates position instead of resetting left.
+  The **last throw of a multi-roll** releases the lock to the right EDGE (`STRIP_FORWARD`) so the character
+  finishes at the end of the screen with no needless pan; a single throw keeps the middle lock (so 4–6 still
+  pans after the 3rd hop). `camAdvanceOne`/`camHopTiles` do the per-tile walk-or-scroll; the landing tile's
+  DOM index is the running `_camCharDom + dice` (fed to `playLandingEffect` for house/cafe anchoring).
 - **`js/cards.js`** — `renderCardFrame`, `animateBoosterOpen` (pack shake → rip → reveal; 1 card = slide
   out + hold; 2–3 cards = a bundle slides out, flips through each, then fans them out and holds — glow/sparkle
   by rarity, left column), `animateCardActivation` (card flies char→left, grows big with effect text),
@@ -191,11 +214,33 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
 ## Dice economy
 - Two regular buckets per viewer, each capped at `DICE_CAP` (6) → up to 12 held, **plus** a one-time
   `welcome_dice` bag (`WELCOME_DICE` = 7, see Welcome below) that ignores the cap. A roll spends
-  **watchtime first, then daily, then the welcome bag last**. A `roll-again` tile refunds the spent
+  **daily first, then watchtime, then the welcome bag last**. A `roll-again` tile refunds the spent
   die to its bucket (net 0; the welcome bag's refund isn't capped).
+- **A TURN = one redeem / `!roll[ N]` / `/api/roll`** (entry point `processTurn(…, count=1)`, which holds
+  the debounce; `processRoll` is one *single* throw and returns a boolean). **TWO PHASES:**
+  - **DAILY phase** — if the player has **daily** dice, a `!roll` (or `!roll N`, or a **redeem**) **ALWAYS
+    throws ALL of them** in one seamless multi-throw turn; **`count` is ignored** here. A **roll-again**
+    refund / **property +2** die bumps `newDaily` back up so the phase naturally **continues** (loop
+    re-checks daily each iteration; hard cap 60).
+  - **WATCH phase** — once daily dice are gone, **`count` governs the watch/welcome dice**: `!roll` = **1**
+    die, **`!roll N`** / **`!rollN`** (and `/api/roll?count=N`) = **up to N**, clamped to `MAX_ROLL_COUNT`
+    (20) and stopping early the moment they run out. A **redeem is always 1**.
+  - Each throw's `roll` broadcast carries `seq: {index, multi, last}`. `last` = (DAILY phase) `newDaily <= 0`,
+    or (WATCH phase) `newDice <= 0 || index >= count-1`; a single non-multi throw is always `last`. The
+    overlay keeps the board **UP** until `last` (`moreToCome = !seq.last`), then drops it → board up → throw
+    → resolve → throw → … → board down. (`processTurn` passes `phase` + `count` in the seq; the broadcast
+    only carries `{index, multi, last}`.)
+- **Live `!dice` during a multi-throw:** the backend spends the whole turn's dice instantly, so the overlay
+  tracks `_pendingMultiThrows` (a **per-`twitchId` map** of throws received but not yet SHOWN) and
+  `renderDiceCard` adds the roller's own pending count back — the popup reads the live count (ticks
+  3→2→1→0 as throws land) instead of an instant 0. (Keyed per player so one person's multi-roll never
+  inflates **other** viewers' `!dice` counts — the `dice-info` payload carries `twitchId`.)
 - Daily grant: `+DAILY_DICE` (3) accumulating, capped, at `DAILY_GRANT_HOUR` (10am local), once/day.
-- Season reset: Monday 10am, zeros coins + **all three** dice buckets. Runs **before** the daily grant
-  so Monday players still get +3. Both are catch-up safe (see `cron.ts`).
+- Season reset: Monday 10am, zeros coins + **all three** dice buckets **and re-arms the welcome**
+  (`welcomed = 0` for EVERYONE — see `resetSeason` in db.ts). Runs **before** the daily grant so a fresh
+  week's first startup grants +3 daily; then each player's **first roll of the week re-fires the welcome**
+  (7-die welcome bag + a welcome pack + parked on START with `START_BALANCE`). Net first turn of the week:
+  **3 daily + 7 welcome, watch 0**. Both reset + grant are catch-up safe (see `cron.ts`).
 - `updateViewerState` persists all three buckets; the `roll` broadcast carries the summed `newDice`.
 - Overlay shows `🎲 Rolled N` above the die symbol and `🎲 N left` on the character (ticks down when
   the die is spent, bumps back up on a +1 tile).
@@ -206,7 +251,10 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   (`rollBoosterSize()` → the normal 65/25/10 odds — same as the booster tile). `grantWelcome` (db.ts)
   stamps the bag + `welcomed = 1` + position 0, so it fires once ever. Rides on the `roll` broadcast as
   `welcome: { dice, text, booster }`; the overlay's `animateWelcome` (main.js) plays "Welcome to
-  Dandeloria!" + a ×N dice-drop (`spawnDieDrop('×7')`) + the pack **before** the normal roll.
+  Dandeloria!" + a ×N dice-drop (`spawnDieDrop('×7')`) + the pack **before** the normal roll. It also
+  slides in the **skins chooser** (`showWelcomeSkins` → the same `#skins-panel`, built from the cached
+  `loadAnimals()` manifest, `current: null`) **behind** the character (z 80 < roll-panel 100) so a
+  first-timer immediately sees the pickable Fat Animals.
 - **Salary / START** (`salaryFor(laps)` = `START_SALARY` + laps·`SALARY_LAP_BONUS`):
   - **Passing OVER START** (didn't land on it) is now a **stop-and-collect event** (like the cafe toll):
     `animateRollCore` splits the hop so the character stops ON the START tile, `animateStartPass` shows
@@ -232,8 +280,13 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   **gamble**, **house** rent-paid/collect, **jackpot**, and **duel** (both sides — the attacker's gain
   card and the defender's loss card each fire independently). The single `cardActivation` field on the
   `roll` broadcast carries the **roller's** activated card; the off-screen player's card still adjusts
-  their coins but isn't animated. Effects are **passive** (apply whenever owned), never consumed, never
-  stacked. Note: ×3 on the flat **jackpot** and on a **gamble** win is intentionally a big "wow" swing.
+  their coins but isn't animated. Cards do NOT **stack** (the single best one applies). **Cards are
+  CONSUMED on activation** (one-time use → removed from `viewer_cards`): `cardCoins` consumes the coin
+  card that fired (`consumeCard(tid, activated.id)` in db.ts), and each **event card** is consumed by
+  `consumeKind` the moment it engages — duel-protect when it repels, 🗝️ `house-steal` when it seizes,
+  🏡 `house-protect` when it blocks OR is shattered (consumption is keyed to the SAME condition that sets
+  the card's payload field, so a card is used up exactly when it animates). Note: ×3 on the flat
+  **jackpot** and on a **gamble** win is intentionally a big "wow" swing.
 - Activation animation: `animateCardActivation` (cards.js) — the card flies from the character to the
   left and grows big, showing the effect name + resulting coins **on the card** (the bottom tile text is
   suppressed whenever a card fires, so the amount shows once). It lands at ~66% screen height and holds
@@ -243,8 +296,10 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   break); ⚔️ duel-protect → the defender's card activates after the duel resolves.
 
 ## Duel tile (PvP)
-- Tile 13 (`⚔️`). On landing, `processRoll` picks a random rival from the weekly Top 10, both roll a
-  die; the roller (attacker) must roll **higher** to steal **25%** of the rival's coins (tie/lower =
+- Tile 13 (`⚔️`). On landing, `processRoll` picks a rival from the weekly Top 10 — **rank-weighted**
+  toward the top via `pickRankWeightedIndex` (`weight[i] = (N−i)^DUEL_RANK_BIAS`, the rivals being
+  best-first): `DUEL_RANK_BIAS` (live tunable, default **1**) → 0 = uniform, 1 ≈ rank-1 18%/last 2%, 2+ steeper.
+  Both roll a die; the roller (attacker) must roll **higher** to steal **25%** of the rival's coins (tie/lower =
   nothing). A ⚔️ `duel-protect` card on the defender repels it regardless of dice (`defenderCard` in the
   payload → animates). A win against a **broke** rival shows "won — nothing to steal" (no transfer). When
   a gain card boosts the steal, the duel banner drops the "💰X" (the card shows the amount instead).
@@ -260,9 +315,11 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   `viewers.skin` (`setViewerSkin`). **Default = none** — a brand-new player just shows their Twitch profile
   picture (no animal), exactly as before; the animal only appears once they equip one.
 - **Commands**: `!skins` (or `!skin`) opens the left-docked **chooser** (`#skins-panel`, idle preview + the
-  `!skinN` to type under each — `broadcastSkins`→`skins-info`); `!skin<N>` equips the Nth animal,
-  `!skin0`/`!skinoff`/`!skinnone` clears back to the profile pic (`handleSetSkin`→`setViewerSkin` + a
-  `skin-set` broadcast + event-log row). The chosen skin rides **every** `roll` broadcast as `skin` and is in
+  **`!<animal>`** command shown under each — `broadcastSkins`→`skins-info`). Equip by **name**: `!cat`,
+  `!bunny`, `!foxy`, … (`handleSetSkinByName` resolves the key→index; `setupTwitch` gets the key list via
+  `skinNames`, so only real animal names match — `!roll`/`!dice`/etc. are unaffected). `!skin<N>` still
+  equips the Nth animal; `!skin0`/`!skinoff`/`!skinnone` clears back to the profile pic
+  (`handleSetSkin`→`setViewerSkin` + a `skin-set` broadcast + event-log row). The chosen skin rides **every** `roll` broadcast as `skin` and is in
   `buildState()`'s viewer list, so fresh overlays and the per-player `PLAYER_SKINS` map stay in sync.
 - **Overlay** (`js/animals.js` engine, wired in `main.js`): the roll-strip token swaps to the animal when the
   roller has a skin (`setTokenSkin` toggles `.has-animal` on `#strip-token` → hides the round avatar/frame,
@@ -395,27 +452,38 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   (`playJackpot` in sounds.js) — deliberately bigger than a normal coin/bonus. Test:
   `GET /api/test/jackpot?username=&fill=N&amount=N` · `GET /api/admin/jackpot?fill=N&reset=1` (read/seed).
 
-## Data flow (a single roll)
-1. `!roll` / redeem (twitch.ts) or `GET /api/roll` → `processRoll(twitchId, ...)`.
-2. Debounce; load/create viewer; handle no-dice and jailed (`skip_next`) cases.
-3. `rollDice()` → `advancePosition()` → `resolveTileEffect(BOARD[newPos])`.
-4. Apply card effects, salary, skip/roll-again; spend a die (watch→daily); record any booster pull;
-   persist via `updateViewerState`; `broadcast({type:'roll', ..., booster, cardActivation, newDice,...})`
-   + fresh `leaderboard`.
-5. Overlay enqueues + animates the roll, then renders effect / booster reveal / card activation.
+## Data flow (a turn)
+0. `!roll[ N]` / redeem (twitch.ts) or `GET /api/roll?count=N` → `processTurn(twitchId, …, count)` —
+   debounce + two phases: DAILY = throw ALL daily dice (count ignored); WATCH = up to `count` watch/welcome
+   dice (`!roll`=1, `!roll N`=N). A redeem is always count 1 (see **Dice economy**).
+1. Each `processRoll` (one throw): load/create viewer; handle no-dice and jailed (`skip_next`) cases.
+2. `rollDice()` → `advancePosition()` → `resolveTileEffect(BOARD[newPos])`.
+3. Apply card effects, salary, skip/roll-again; spend a die (daily→watch→welcome); record any booster
+   pull; persist via `updateViewerState`; `broadcast({type:'roll', ..., booster, cardActivation, newDice,
+   seq, ...})` + fresh `leaderboard`; return `true` (false on no-dice/jail-stay → ends the turn).
+4. Overlay enqueues + animates each throw; the board stays UP between throws of a turn, dropping only on
+   the last (renders effect / booster reveal / card activation per throw).
 
 ## Conventions
 - TypeScript, 2-space indent, ES modules, `import` not `require`. Keep `game.ts` and `cards.ts` pure (no DB/IO).
 - DB access only through exported functions in `db.ts` (prepared statements) — don't inline SQL elsewhere.
-- **Every new feature/mechanic gets a `GET /api/test/...` endpoint AND a matching button in
-  `overlay/test.html` (with a one-line hint), so it can be exercised without Twitch — do this as part
-  of building the feature, not as a follow-up. New chat commands also belong here.** (Phase C added the
-  "Info Popups" section; follow that pattern.)
+- **Every new feature/mechanic gets a `GET /api/test/...` endpoint so it can be exercised without
+  Twitch — do this as part of building the feature, not a follow-up.** For the **UI control**, prefer
+  the **operator dashboard (`overlay/dashboard.html`)** going forward — add it as a button/section there
+  (its own tab, or the Players-tab action row for player/card admin), NOT buried in `test.html`.
+  `test.html` is the **legacy** panel (embedded in the dashboard's "Test controls" tab); it still holds
+  the older per-mechanic buttons, but new operator actions belong in `dashboard.html` directly.
 - **Overlay panels/popups dock on the LEFT (like the inventory/collection `#cards-panel`), never
   centred** — they slide in from the left edge over a transparent area so stream content stays clear.
   Use the `.info-modal` class (left-docked: `#houses-panel`, `#map-panel`, `#rules-panel`) or the small
-  left popups (`#dice-popup`, `#money-popup`). All overlay popups go through the popup queue in
+  left popups (the `#stat-stack` dice/rank cards). All overlay popups go through the popup queue in
   `main.js` (`enqueuePopup`) so they hold their full duration and never stomp each other.
+- **Z-index tiers (don't let "last opened wins" creep back in):** info windows
+  (`#cards-panel`/`#leaderboard-panel`/`.info-modal`/`#houses-panel`/`#skins-panel`) = **80** (all one
+  tier, behind everything); the **roll panel** (board/tiles) = **100** (always IN FRONT of open windows);
+  the small **stat popups** (`#stat-stack`, dice/rank) = **110** (always above the info windows); the
+  **booster + duel** full reveals = **120**; **card-activation / clash** effects = **130/131**; the duel
+  **projectile** = **132**. Keep new panels in the 80 tier and new transient effects ≥120.
 - New tile type: `TileType` union + `BOARD` + `resolveTileEffect` (game.ts), optionally `processRoll`
   (server.ts), and on the overlay `EFFECT_COLORS` (animation.js) + the sound map (sounds.js) + a
   landing branch in `animateRollEvent` (main.js) if it has its own overlay (see the `duel`/`house`/`cafe`
@@ -478,8 +546,10 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
 - `GET /api/test/welcome?username=` (replay the first-timer welcome) · `GET /api/test/startpack?username=&count=`.
 - `GET /api/test/activate?username=&card=<id>&type=gain|loss` — preview a coin-card auto-effect on a plain tile.
 - `GET /api/test/inventory|collection|dice?username=` — show those overlays (dice = the `!dice` popup,
-  now with the per-bucket cap + "minutes to next watch die").
-- `GET /api/test/money?username=` (the `!money`/`!rank` popup) · `GET /api/test/houses` (`!houses`/`!house`
+  now with the per-bucket cap + "minutes to next watch die"). `dice` also takes **`&target=Name`** →
+  simulate `!dice Name` (shows that player's dice).
+- `GET /api/test/money?username=` (the `!money`/`!rank` popup; **`&target=Name`** → simulate `!rank Name`)
+  · `GET /api/test/houses` (`!houses`/`!house`
   — lists ALL buildings: the 4 House tiles + the Cafe, each with its 🏠/☕ emoji + owner or "for sale") ·
   `GET /api/test/map` (`!map`) · `GET /api/test/rules` (`!rules`).
 - `GET /api/test/skins?username=` (`!skins` chooser) · `GET /api/test/skin?username=&n=` (equip Nth animal,
@@ -488,7 +558,11 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
 - `GET /api/state` · `GET /api/leaderboard` · `GET /api/leaderboard/show`.
 - `GET /api/twitch/rewards` (list channel-point rewards) · `GET /api/twitch/create-roll-reward?title=&cost=`.
 - `GET /api/admin/reset-dice` · `reset-user?username=` · `POST give-dice/:twitchId` ·
-  `clear-cards?username=` · `clear-houses` (demolish all houses) · `clear-cafes` (clear cafe ownership)
+  `clear-cards?username=` **or `?twitchId=`** (one player's cards) · `clear-all-cards` (wipe EVERY
+  collection) · `clear-houses` (demolish all houses) · `clear-cafes` (clear cafe ownership)
+  · `gift-booster` (give EVERY viewer ONE booster at the normal booster-tile odds — silently records the
+  pulls, NO broadcast/overlay, does NOT wipe). The card-economy buttons (🎁 give 1 pack / 🗑️ clear ALL)
+  + per-player 🎴 view / 🗑️ clear all live on the dashboard's **Players** tab.
   · `wipe-users` (delete ALL players + cards + houses + cafes, keeps auth) · `clear-token`.
 
 ## Roadmap
@@ -497,7 +571,7 @@ Phased feature plan at `C:\Users\tiend\.claude\plans\tile-ideas-some-might-wondr
 bag → 10 rolls day one + a welcome pack) and a free **pack on passing START** (both 25/50/25 for 1/2/3
 cards), three-section leaderboard (this-week money / all-time money / all-time dice), three-bucket dice +
 10am persistent grant/season reset, **gacha card collection** (boosters, inventory, compact+autoscroll
-collection book, passive auto-effects that apply to **every** money move), all the card/booster/activation
+collection book, auto-effects that apply to **every** money move and are **consumed on use**), all the card/booster/activation
 animations incl. the **event-card clash** (🗝️ shatters 🏡), jail escape-roll, the **`!dice` left popup**,
 PvP **duel** tile (steal 25%; ⚔️ protect; broke-rival case), PvP **House Rent** tiles (build/rent/steal;
 🗝️ override vs 🏡 protect; **land on your own → Dice ×2**), the PvP **Cafe** `☕` tile (own by landing with

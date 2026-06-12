@@ -26,6 +26,7 @@ body {
   transform: translateY(132%) scale(var(--game-scale));
   transition: transform 0.55s cubic-bezier(0.34, 1.3, 0.64, 1);
   pointer-events: none;
+  z-index: 100;   /* the board/tiles always sit IN FRONT of any open info window (80) */
 }
 
 #roll-panel.visible {
@@ -334,9 +335,9 @@ body {
   margin-bottom: 22px; /* clear the cat ears that extend ~22px above avatar */
 }
 #strip-portrait {
-  width: 30px; height: 30px; border-radius: 50%; object-fit: cover; flex-shrink: 0;
-  border: 2px solid rgba(255,255,255,0.92); background: #333; display: none;
-  box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+  width: 46px; height: 46px; border-radius: 50%; object-fit: cover; flex-shrink: 0;
+  border: 2.5px solid rgba(255,255,255,0.92); background: #333; display: none;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.65);
 }
 #strip-username {
   font-size: 16px;
@@ -445,6 +446,96 @@ body {
 @keyframes rank-spin  { to { transform: rotate(360deg); } }
 @keyframes rank-pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 0.9; } }
 
+/* ── Top-rank effects for a player WITH a character skin ──────────────────────── */
+/* A Top-rank animal player gets BOTH: (1) a soft golden GLOW hugging the character,
+   (2) twinkling SPARKLE glitter popping off it, and (3) the gold "frame" kept on the
+   small profile portrait by their name. Round-avatar (no-skin) players keep only the
+   spinning gold ring above. All gated on #strip-token.has-animal.gold-rank, and they live
+   inside #strip-avatar-wrap so they follow the token through hops/jumps. */
+
+/* (1) Golden glow — a STRONG contained halo AROUND the character body (a touch taller than
+   a flat glow for presence, but it stops below the name). Two layers: a broad warm aura +
+   a brighter inner core, so it reads boldly instead of washing out. */
+#strip-flame {
+  display: none;
+  position: absolute;
+  left: 50%; bottom: -34px;   /* sit lower so the character is centered in the glow */
+  width: 160px; height: 158px;
+  transform: translateX(-50%);
+  z-index: 1;            /* behind the sprite (z2) */
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 54%,
+    rgba(255,228,120,0.92) 0%, rgba(255,198,60,0.7) 28%,
+    rgba(255,182,46,0.36) 54%, rgba(255,178,42,0) 76%);
+  filter: blur(7px);
+  animation: flame-aura 1.8s ease-in-out infinite;
+}
+#strip-token.has-animal.gold-rank #strip-flame { display: block; }
+/* brighter inner core for extra punch */
+#strip-flame::before {
+  content: '';
+  position: absolute;
+  inset: 20% 26%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%,
+    rgba(255,248,200,0.95) 0%, rgba(255,220,100,0.6) 48%, rgba(255,220,100,0) 74%);
+  filter: blur(5px);
+  animation: flame-core 1.15s ease-in-out infinite alternate;
+}
+@keyframes flame-aura {
+  0%, 100% { opacity: 0.88; transform: translateX(-50%) scale(1); }
+  50%      { opacity: 1;    transform: translateX(-50%) scale(1.07); }
+}
+@keyframes flame-core {
+  0%   { opacity: 0.55; }
+  100% { opacity: 1; }
+}
+
+/* (2) Sparkle glitter — 4-point twinkling stars popping off the character. */
+#strip-sparkles {
+  display: none;
+  position: absolute;
+  left: 50%; bottom: -8px;
+  width: 160px; height: 168px;
+  transform: translateX(-50%);
+  z-index: 3;            /* in FRONT of the sprite so the glitter pops */
+  pointer-events: none;
+}
+#strip-token.has-animal.gold-rank #strip-sparkles { display: block; }
+#strip-sparkles i {
+  position: absolute;
+  width: 12px; height: 12px;
+  background: radial-gradient(circle at 50% 50%,
+    #fff 0%, #fff6c4 35%, rgba(255,215,90,0.7) 60%, rgba(255,215,90,0) 75%);
+  clip-path: polygon(50% 0%, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0% 50%, 40% 40%);
+  filter: drop-shadow(0 0 4px rgba(255,225,120,0.95));
+  opacity: 0;
+  animation: sparkle-twinkle 1.7s ease-in-out infinite;
+}
+#strip-sparkles i:nth-child(1) { left: 8%;  top: 34%; animation-delay: 0s;    }
+#strip-sparkles i:nth-child(2) { left: 82%; top: 22%; animation-delay: .25s; transform: scale(0.8); }
+#strip-sparkles i:nth-child(3) { left: 48%; top: 6%;  animation-delay: .55s; transform: scale(1.2); }
+#strip-sparkles i:nth-child(4) { left: 20%; top: 70%; animation-delay: .85s; transform: scale(0.7); }
+#strip-sparkles i:nth-child(5) { left: 86%; top: 58%; animation-delay: .4s;                          }
+#strip-sparkles i:nth-child(6) { left: 36%; top: 48%; animation-delay: 1.05s; transform: scale(0.6); }
+#strip-sparkles i:nth-child(7) { left: 66%; top: 76%; animation-delay: .7s;  transform: scale(0.9); }
+#strip-sparkles i:nth-child(8) { left: 4%;  top: 56%; animation-delay: 1.25s; transform: scale(1.1); }
+@keyframes sparkle-twinkle {
+  0%   { opacity: 0; transform: translateY(8px)  scale(0.2) rotate(0deg);  }
+  45%  { opacity: 1; transform: translateY(-2px) scale(1)   rotate(45deg); }
+  100% { opacity: 0; transform: translateY(-14px) scale(0.2) rotate(90deg); }
+}
+
+/* (3) Keep the gold "frame" — a glowing gold ring on the small portrait by the name. */
+#strip-token.has-animal.gold-rank #strip-portrait {
+  border-color: #ffd24a;
+  animation: portrait-rank-pulse 1.6s ease-in-out infinite;
+}
+@keyframes portrait-rank-pulse {
+  0%, 100% { box-shadow: 0 0 8px 1px  rgba(255,205,70,0.6),  0 2px 8px rgba(0,0,0,0.65); }
+  50%      { box-shadow: 0 0 15px 4px rgba(255,225,120,0.95), 0 2px 8px rgba(0,0,0,0.65); }
+}
+
 /* ── Effect bar ──────────────────────────────────────────────────────────────*/
 #effect-bar {
   height: 68px;
@@ -484,54 +575,58 @@ body {
   transition: transform 0.5s cubic-bezier(0.34, 1.2, 0.64, 1);
   display: flex;
   flex-direction: column;
-  padding: 32px 20px 24px;
+  padding: 12px 20px 10px;
   pointer-events: none;
+  z-index: 80;    /* info window tier (behind the board + the small stat popups) */
 }
 
 #leaderboard-panel.visible { transform: translateX(0); }
 
 #lb-header {
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 900;
   color: rgba(255,255,255,0.8);
   text-align: center;
-  margin-bottom: 24px;
+  margin-bottom: 6px;
   letter-spacing: 1px;
 }
 
-.lb-section { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
+/* Each of the 3 sections gets exactly 1/3 of the panel; overflow:hidden is a safety net so a
+   short source can never make the 5 rows spill OVER the next section's title (clips instead).
+   Row height (~42px) + the trimmed overhead are tuned so all 5 fit each third. */
+.lb-section { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 2px; }
 
 .lb-title {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 900;
-  color: rgba(255,255,255,0.45);
+  color: rgba(255,255,255,0.5);
   text-transform: uppercase;
   letter-spacing: 2px;
-  margin-bottom: 10px;
+  margin-bottom: 3px;
 }
 
-.lb-divider { height: 1px; background: rgba(255,255,255,0.08); margin: 16px 0; }
+.lb-divider { height: 1px; background: rgba(255,255,255,0.08); margin: 6px 0; }
 
 .lb-entry {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: 10px;
+  gap: 11px;
+  padding: 2px 10px;
+  border-radius: 11px;
 }
 .lb-entry:nth-child(1) { background: rgba(255,215,0,0.10); }
 .lb-entry:nth-child(2) { background: rgba(192,192,192,0.06); }
 .lb-entry:nth-child(3) { background: rgba(205,127,50,0.06); }
 
-.lb-rank { font-size: 16px; width: 26px; text-align: center; flex-shrink: 0; color: rgba(255,255,255,0.35); font-weight: 900; }
+.lb-rank { font-size: 18px; width: 28px; text-align: center; flex-shrink: 0; color: rgba(255,255,255,0.35); font-weight: 900; }
 .lb-entry:nth-child(1) .lb-rank { color: #FFD700; }
 .lb-entry:nth-child(2) .lb-rank { color: #C0C0C0; }
 .lb-entry:nth-child(3) .lb-rank { color: #CD7F32; }
 
-.lb-avatar { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; background: #333; flex-shrink: 0; border: 2px solid rgba(255,255,255,0.15); }
+.lb-avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: #333; flex-shrink: 0; border: 2px solid rgba(255,255,255,0.18); }
 .lb-info { flex: 1; min-width: 0; }
-.lb-name { font-size: 15px; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lb-score { font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.45); }
+.lb-name { font-size: 18px; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lb-score { font-size: 13px; font-weight: 700; color: rgba(255,255,255,0.5); }
 
 #lb-hint {
   font-size: 12px; font-weight: 700; color: rgba(255,255,255,0.2);
@@ -694,7 +789,7 @@ body {
 
 /* ── Booster overlay (docks in the left column, like the leaderboard) ──────── */
 #booster-overlay {
-  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 100;
+  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 120;
   display: flex; align-items: center; justify-content: center;
 }
 #booster-backdrop {
@@ -891,7 +986,7 @@ body {
    DUEL — attacker vs a random Top-10 rival
    ════════════════════════════════════════════════════════════════════════════ */
 #duel-overlay {
-  position: fixed; left: 0; right: 0; bottom: 0; height: 660px; z-index: 110;
+  position: fixed; left: 0; right: 0; bottom: 0; height: 660px; z-index: 120;
   display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
   padding-bottom: 150px; pointer-events: none; /* lift the winner content well above the banner */
   transform: translateY(40px); opacity: 0;
@@ -975,7 +1070,7 @@ body {
 
 /* The thrown object (carrot/etc.) that arcs from attacker → defender on a hit. */
 #duel-projectile {
-  position: fixed; width: 64px; height: 64px; z-index: 130; pointer-events: none;
+  position: fixed; width: 64px; height: 64px; z-index: 132; pointer-events: none;
   background-repeat: no-repeat; background-position: center; background-size: contain;
   filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));
 }
@@ -1039,7 +1134,7 @@ body {
 
 /* ── Inventory / collection panel (left column, matches the leaderboard) ───── */
 #cards-panel {
-  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 90;
+  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 80;
   background: rgba(6, 6, 18, 0.95);
   border-right: 1px solid rgba(255,255,255,0.08);
   transform: translateX(-100%);
@@ -1070,7 +1165,7 @@ body {
 
 /* ── Card activation (small above char → flies left → big, with effect text) ─ */
 #card-activation {
-  position: fixed; left: 0; top: 0; z-index: 115; pointer-events: none; --rarity-color: #9fb3c8;
+  position: fixed; left: 0; top: 0; z-index: 130; pointer-events: none; --rarity-color: #9fb3c8;
 }
 .ca-mover  { position: absolute; left: 0; top: 0; will-change: transform, opacity; }
 .ca-center {
@@ -1092,7 +1187,7 @@ body {
 .card-frame.activation-card { box-shadow: 0 0 30px 4px var(--rarity-color), 0 8px 20px rgba(0,0,0,.4); }
 
 /* ── Event-card clash (🗝️ override → 🏡 protect shatters) ─────────────────────── */
-.evt-clash-layer { position: fixed; inset: 0; z-index: 116; pointer-events: none; }
+.evt-clash-layer { position: fixed; inset: 0; z-index: 131; pointer-events: none; }
 .evt-slot  { position: fixed; }
 .evt-mover { position: relative; width: 120px; height: 168px; transform-origin: center; will-change: transform, opacity; }
 .evt-mover .card-frame { position: absolute; left: 0; top: 0; margin: 0; }
@@ -1119,7 +1214,7 @@ body {
    The container is fixed top-left; each .stat-pop is a flex row that slides in from the
    left. Several can show at once (auto-fit to viewport height, handled in main.js). */
 #stat-stack {
-  position: fixed; left: 28px; top: 22px; z-index: 108;
+  position: fixed; left: 28px; top: 22px; z-index: 110; /* dice/rank popups — ALWAYS over the info windows (80) */
   display: flex; flex-direction: column; gap: 12px;
   pointer-events: none;
 }
@@ -1159,7 +1254,7 @@ body {
 
 /* ── Info panels (houses / map / rules) — LEFT-docked, like the cards panel ─────── */
 .info-modal {
-  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 109;
+  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 80;
   transform: translateX(-100%); pointer-events: none;
   display: flex; flex-direction: column; gap: 16px;
   padding: 32px 22px 24px;
@@ -1172,7 +1267,7 @@ body {
 
 /* ── !skins chooser (left-docked like the collection) ─────────────────────────── */
 #skins-panel {
-  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 109;
+  position: fixed; left: 0; top: 0; bottom: 0; width: 500px; z-index: 80;
   display: flex; flex-direction: column; gap: 14px; padding: 26px 20px 20px;
   background: rgba(8,10,22,0.96); border-right: 1px solid rgba(255,255,255,0.1);
   transform: translateX(-100%); pointer-events: none;
@@ -1193,7 +1288,7 @@ body {
 
 /* !houses — a small compact popup on the LEFT (like the !dice popup), not a full panel */
 #houses-panel {
-  position: fixed; left: 28px; top: 50%; z-index: 109;
+  position: fixed; left: 28px; top: 50%; z-index: 80;
   display: flex; flex-direction: column; gap: 10px;
   padding: 16px 20px; border-radius: 20px; min-width: 320px; max-width: 430px;
   background: rgba(12,16,28,0.92); border: 2px solid rgba(150,220,160,0.55);

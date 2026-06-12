@@ -156,6 +156,14 @@ export let GAMBLE_MIN_GAIN = 40;
 export let JACKPOT_MIN = 250;         // floor / reseed value — a reasonable guaranteed win
 export let JACKPOT_TAX_SHARE = 1.0;   // share of each tax loss that feeds the pot (1.0 = all of it)
 
+// ── Duel tile (rival selection) ─────────────────────────────────────────────────
+// The duel rival is drawn from the weekly Top-10 with a bias toward the HIGHER ranks
+// (rank 1 = most likely). weight[i] = (N − i)^DUEL_RANK_BIAS (i=0 is rank 1):
+//   0   = uniform (every rival equally likely)
+//   1   = gentle linear lean (default — rank 1 ≈ 18% with 10 rivals, last ≈ 2%)
+//   2+  = steeper (top ranks dominate). Keep it modest so it's never ALWAYS the same person.
+export let DUEL_RANK_BIAS = 1;
+
 // ── Live-editable tunables (dashboard) ──────────────────────────────────────────
 // getTunables() → current values; applyTunables(obj) sets any provided keys. Only the
 // `let` knobs above are here (the const ones need a restart). Used by config.ts.
@@ -164,6 +172,7 @@ export function getTunables(): Record<string, number> {
     START_SALARY, SALARY_LAP_BONUS, START_BALANCE, WELCOME_DICE, START_LAND_BONUS,
     HOUSE_RENT_PERCENT, HOUSE_STEAL_ROLL, PROPERTY_OWNER_DICE, TAX_PERCENT_SHARE,
     CAFE_TOLL_PERCENT, CAFE_TOLL_MIN, CAFE_TOLL_CAP, GAMBLE_MIN_GAIN, JACKPOT_MIN, JACKPOT_TAX_SHARE,
+    DUEL_RANK_BIAS,
   };
 }
 export function applyTunables(t: Record<string, number | undefined>): void {
@@ -182,6 +191,20 @@ export function applyTunables(t: Record<string, number | undefined>): void {
   if (t.GAMBLE_MIN_GAIN != null) GAMBLE_MIN_GAIN = t.GAMBLE_MIN_GAIN;
   if (t.JACKPOT_MIN != null) JACKPOT_MIN = t.JACKPOT_MIN;
   if (t.JACKPOT_TAX_SHARE != null) JACKPOT_TAX_SHARE = t.JACKPOT_TAX_SHARE;
+  if (t.DUEL_RANK_BIAS != null) DUEL_RANK_BIAS = Math.max(0, t.DUEL_RANK_BIAS);
+}
+
+// Pick an index 0..n-1 from a rank-sorted list (index 0 = rank 1), biased toward the FRONT by
+// DUEL_RANK_BIAS. weight[i] = (n − i)^bias → bias 0 = uniform, higher = steeper toward rank 1.
+export function pickRankWeightedIndex(n: number): number {
+  if (n <= 1) return 0;
+  const bias = Math.max(0, DUEL_RANK_BIAS);
+  const weights: number[] = [];
+  let total = 0;
+  for (let i = 0; i < n; i++) { const w = Math.pow(n - i, bias); weights.push(w); total += w; }
+  let r = Math.random() * total;
+  for (let i = 0; i < n; i++) { r -= weights[i]; if (r < 0) return i; }
+  return n - 1;
 }
 
 export function rollDice(): number {

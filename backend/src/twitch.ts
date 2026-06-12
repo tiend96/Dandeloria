@@ -10,19 +10,44 @@ export function getApiClient(): ApiClient | null {
   return apiClient;
 }
 
+// Avatar lookups hit Twitch's Helix API, which is rate-limited. Calling it on EVERY
+// command (one per !roll / redeem / skin pick) means a burst on a busy stream can 429
+// and throw — which previously dropped the whole command (the roll was thrown away, no
+// die spent). The avatar is purely cosmetic AND the DB already persists it, so we cache
+// it in memory and hit Helix at most once per user per AVATAR_TTL_MS. On any failure we
+// fall back to a stale cached url, else '' (db keeps the viewer's stored image via
+// COALESCE). This NEVER throws, so it can never drop a command.
+const AVATAR_TTL_MS = 30 * 60 * 1000;
+const avatarCache = new Map<string, { url: string; ts: number }>();
+
+async function getAvatar(userId: string): Promise<string> {
+  const hit = avatarCache.get(userId);
+  if (hit && Date.now() - hit.ts < AVATAR_TTL_MS) return hit.url;
+  try {
+    const url = (await apiClient!.users.getUserById(userId))?.profilePictureUrl ?? '';
+    avatarCache.set(userId, { url, ts: Date.now() });
+    return url;
+  } catch (e) {
+    console.error('[avatar] getUserById failed, using fallback:', e);
+    return hit?.url ?? '';
+  }
+}
+
 export interface TwitchHandlers {
-  onRoll: (twitchId: string, username: string, displayName: string, profileImage: string) => Promise<void>;
+  onRoll: (twitchId: string, username: string, displayName: string, profileImage: string, count?: number) => Promise<void>;
   onLeaderboard?: () => void;
   onReset?: (username: string) => void;
   onInventory?: (twitchId: string) => void;
   onCollection?: (twitchId: string) => void;
-  onDice?: (twitchId: string) => void;
-  onMoney?: (twitchId: string) => void;
+  onDice?: (twitchId: string, targetName?: string) => void;
+  onMoney?: (twitchId: string, targetName?: string) => void;
   onHouses?: () => void;
   onMap?: (twitchId: string) => void;
   onRules?: () => void;
   onSkins?: (twitchId: string) => void;
   onSetSkin?: (twitchId: string, username: string, displayName: string, profileImage: string, n: number) => void;
+  onSetSkinByName?: (twitchId: string, username: string, displayName: string, profileImage: string, name: string) => void;
+  skinNames?: string[]; // the animal keys, so `!cat` / `!bunny` etc. can be matched as commands
 }
 
 export async function setupTwitch(
@@ -35,8 +60,9 @@ export async function setupTwitch(
 ): Promise<{ authUrl: string; isReady: boolean }> {
   const {
     onRoll, onLeaderboard, onReset, onInventory, onCollection, onDice,
-    onMoney, onHouses, onMap, onRules, onSkins, onSetSkin,
+    onMoney, onHouses, onMap, onRules, onSkins, onSetSkin, onSetSkinByName, skinNames,
   } = handlers;
+  const skinNameSet = new Set((skinNames ?? []).map((s) => s.toLowerCase()));
   const stored = getStoredTokens();
 
   if (!stored) {
@@ -90,27 +116,25 @@ export async function setupTwitch(
       ? event.rewardId === rewardId
       : event.rewardTitle.toLowerCase().includes(wantTitle);
     if (!matches) return;
-    const user = await apiClient!.users.getUserById(event.userId);
-    await onRoll(
-      event.userId,
-      event.userName,
-      event.userDisplayName,
-      user?.profilePictureUrl ?? '',
-    );
+    // Cached avatar (never throws) — the roll must never be gated/dropped by a Helix call.
+    const profileImage = await getAvatar(event.userId);
+    onRoll(event.userId, event.userName, event.userDisplayName, profileImage)
+      .catch((e) => console.error('[redeem] onRoll failed:', e));
   });
 
   // Chat command !roll
   wsListener.onChannelChatMessage(broadcasterId, broadcasterId, async (event) => {
     const text = event.messageText.trim().toLowerCase();
 
-    if (text === '!roll') {
-      const user = await apiClient!.users.getUserById(event.chatterId);
-      onRoll(
-        event.chatterId,
-        event.chatterName,
-        event.chatterDisplayName,
-        user?.profilePictureUrl ?? '',
-      );
+    // `!roll` = a single throw; `!roll N` / `!rollN` = N throws (a multi-throw turn). The count
+    // is clamped server-side (processTurn) and bounded by the dice the player actually holds.
+    const rollCmd = text.match(/^!roll\s*(\d*)$/);
+    if (rollCmd) {
+      const count = rollCmd[1] ? parseInt(rollCmd[1], 10) : 1;
+      // Cached avatar (never throws) — never let it gate or drop the roll (see redeem path).
+      const profileImage = await getAvatar(event.chatterId);
+      onRoll(event.chatterId, event.chatterName, event.chatterDisplayName, profileImage, count)
+        .catch((e) => console.error('[!roll] onRoll failed:', e));
     }
 
     if (text === '!leaderboard' && onLeaderboard) {
@@ -125,12 +149,16 @@ export async function setupTwitch(
       onCollection(event.chatterId);
     }
 
-    if (text === '!dice' && onDice) {
-      onDice(event.chatterId);
+    // !dice [name] / !dice @name — own dice (no name) or a named player's dice.
+    const diceCmd = text.match(/^!dice(?:\s+@?(\S+))?$/);
+    if (diceCmd && onDice) {
+      onDice(event.chatterId, diceCmd[1]);
     }
 
-    if ((text === '!money' || text === '!rank' || text === '!coins') && onMoney) {
-      onMoney(event.chatterId);
+    // !money / !rank / !coins [name] / @name — own stats (no name) or a named player's.
+    const moneyCmd = text.match(/^!(?:money|rank|coins)(?:\s+@?(\S+))?$/);
+    if (moneyCmd && onMoney) {
+      onMoney(event.chatterId, moneyCmd[1]);
     }
 
     if ((text === '!houses' || text === '!house') && onHouses) {
@@ -145,14 +173,19 @@ export async function setupTwitch(
       onRules();
     }
 
-    // !skins / !skin — open the animal chooser; !skin<N> / !skin0 / !skinoff — pick/clear.
+    // !skins / !skin — open the animal chooser. Equip by NAME (!cat, !bunny, …) is the main
+    // way now; !skin<N> still works, and !skin0 / !skinoff / !skinnone clears back to the pic.
+    const animalName = text.match(/^!([a-z]+)$/);
     const skinPick = text.match(/^!skin\s*(\d+|off|none)$/);
     if (skinPick && onSetSkin) {
       const n = /^\d+$/.test(skinPick[1]) ? Number(skinPick[1]) : 0;
-      const user = await apiClient!.users.getUserById(event.chatterId);
-      onSetSkin(event.chatterId, event.chatterName, event.chatterDisplayName, user?.profilePictureUrl ?? '', n);
+      const profileImage = await getAvatar(event.chatterId);
+      onSetSkin(event.chatterId, event.chatterName, event.chatterDisplayName, profileImage, n);
     } else if ((text === '!skins' || text === '!skin') && onSkins) {
       onSkins(event.chatterId);
+    } else if (animalName && onSetSkinByName && skinNameSet.has(animalName[1])) {
+      const profileImage = await getAvatar(event.chatterId);
+      onSetSkinByName(event.chatterId, event.chatterName, event.chatterDisplayName, profileImage, animalName[1]);
     }
 
     // !reset <username> — broadcaster only

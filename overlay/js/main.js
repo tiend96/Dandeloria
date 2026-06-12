@@ -3,6 +3,13 @@ let ws = null;
 
 const rollQueue = [];
 let animating = false;
+// Multi-throw daily dice that have been received from the backend but whose spend hasn't been
+// SHOWN on screen yet (still queued / mid-animation). The backend spends a whole turn's daily
+// dice instantly, so the !dice popup would otherwise read 0 immediately; we add this back so it
+// reflects what's been visually thrown so far (ticks down as each throw lands).
+// KEYED BY twitchId — the pending throws belong to ONE roller, so they must only be added back
+// to THAT player's !dice popup, never to every viewer's (which inflates everyone's count).
+const _pendingMultiThrows = {};
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -295,10 +302,28 @@ function showSkinsChooser(msg, holdMs) {
   grid.innerHTML = (msg.animals || []).map((a) =>
     `<div class="skin-card ${msg.current === a.key ? 'current' : ''}">
       <img src="${a.preview}" alt="${a.name}" />
-      <div class="skin-name">${a.name}</div>
-      <div class="skin-cmd">!skin${a.index}</div>
+      <div class="skin-cmd">!${a.key}</div>
     </div>`).join('');
   _popShow(document.getElementById('skins-panel'), holdMs);
+}
+
+// During the first-timer welcome: open the SAME chooser, built from the loaded animal manifest
+// (no backend round-trip needed — `loadAnimals()` is already cached). A new player has no skin
+// yet → `current: null`. Held long enough to span the welcome gifts + their first roll.
+async function showWelcomeSkins() {
+  try {
+    const list = (typeof loadAnimals === 'function') ? await loadAnimals() : [];
+    if (!list || !list.length) return;
+    showSkinsChooser({
+      animals: list.map((a) => ({
+        key: a.key,
+        name: a.name,
+        preview: (a.frames && a.frames.idle && a.frames.idle[0])
+          || (a.frames && Object.values(a.frames)[0] && Object.values(a.frames)[0][0]) || '',
+      })),
+      current: null,
+    }, 15000);
+  } catch (e) { console.error('[welcome-skins]', e); }
 }
 
 // Generic show/hide for a popup or center modal (auto-hides ~450ms before the queue moves on).
@@ -405,6 +430,12 @@ function renderDiceCard(el, msg) {
   el.querySelector('.sp-avatar').src = msg.profileImage || 'assets/avatar-fallback.svg';
   el.querySelector('.sp-name').textContent = msg.displayName;
   const CAP = 12;
+  // Mid multi-throw the backend has already spent the whole turn's daily dice; add back the
+  // throws not yet SHOWN so the popup matches what's visually been thrown (not an instant 0).
+  const pending = _pendingMultiThrows[msg.twitchId] || 0;
+  const dailyShown = (msg.daily || 0) + pending;
+  const totalShown = (msg.total || 0) + pending;
+  msg = { ...msg, daily: dailyShown, total: totalShown };
   const dice = el.querySelector('.sp-dice');
   dice.innerHTML = '';
   if (msg.total > 0) {
@@ -584,12 +615,19 @@ function syncHouses(houses) {
 // ── Animation queue ───────────────────────────────────────────────────────────
 // Rolls and skips share the roll panel, so they must play one at a time.
 function enqueueEvent(event) {
+  if (event.type === 'roll' && event.seq && event.seq.multi) {
+    _pendingMultiThrows[event.twitchId] = (_pendingMultiThrows[event.twitchId] || 0) + 1;
+  }
   rollQueue.push(event);
   if (!animating) processNext();
 }
 
 function processNext() {
-  if (!rollQueue.length) { animating = false; return; }
+  if (!rollQueue.length) { // turn done → clear any drift
+    animating = false;
+    for (const k in _pendingMultiThrows) delete _pendingMultiThrows[k];
+    return;
+  }
   animating = true;
   const event   = rollQueue.shift();
   const animate = event.type === 'skipped' ? animateSkipEvent
@@ -600,16 +638,21 @@ function processNext() {
 
 // ── Roll wrapper: first-timer welcome → the roll → any passing-START pack ──────
 async function animateRollEvent(event) {
+  // Multi-throw turn: when a player rolls with daily dice, the backend tags every throw with
+  // seq {index, multi, last}. While this isn't the LAST throw of the turn, keep the board UP
+  // after this one so the whole turn plays as one seamless sequence (board up → throw → resolve
+  // → throw → … → board down on the last throw only). `last` already accounts for roll-again /
+  // property dice extending the turn.
+  const moreToCome = !!(event.seq && !event.seq.last);
   if (event.welcome) await animateWelcome(event);
   const hasStartPack = !!(event.startPack && event.startPack.cards && event.startPack.cards.length);
-  // When a pass-START pack follows, keep the board + character ON SCREEN through the roll
-  // (skip the roll's own panel-hide), open the pack, THEN slide the panel away.
-  await animateRollCore(event, { keepPanel: hasStartPack });
+  // Keep the board + character ON SCREEN through a pass-START pack OR while more throws remain.
+  await animateRollCore(event, { keepPanel: hasStartPack || moreToCome });
   if (hasStartPack) {
     await sleep(350);
     await animateBoosterOpen(event.startPack, { displayName: event.displayName, profileImage: event.profileImage, twitchId: event.twitchId });
-    document.getElementById('roll-panel').classList.remove('visible');
-    await sleep(600);
+    if (!moreToCome) document.getElementById('roll-panel').classList.remove('visible');
+    await sleep(moreToCome ? 200 : 600);
   }
 }
 
@@ -651,8 +694,13 @@ async function animateWelcome(event) {
   }
   await sleep(650);
 
+  // Slide in the skins chooser BEHIND the character (#skins-panel z-index 80 < roll-panel 100,
+  // so the character stays in front and the panel is never above it) so a brand-new player sees
+  // which Fat Animals they can pick (!cat, !bunny, …) right as they're welcomed.
+  await showWelcomeSkins();
+
   // Welcome text + fanfare.
-  showToast(`🎉 ${welcome.text || 'Welcome!'} — here's a starter bag of dice + a free pack!`, 4500);
+  showToast(`🎉 ${welcome.text || 'Welcome!'} — here's a starter bag of dice + a free pack! Pick a character below 👇`, 4500);
   showEffectResult({ type: 'bonus', message: `🎉 ${welcome.text || 'Welcome!'}` });
   playBonus();
   await sleep(950);
@@ -663,11 +711,12 @@ async function animateWelcome(event) {
   popBadge('strip-dice', `🎲 +${welcome.dice} dice!`);
   await sleep(1900);
 
-  // Keep the board + character on screen THROUGH the pack reveal, then slide away only
-  // after the cards have faded — so the panel never drops out before the pack opens.
+  // Keep the board + character on screen THROUGH the pack reveal AND straight into the roll
+  // that follows — the panel is NOT hidden here, so the board never drops out between the
+  // welcome gifts and the dice throw (seamless). animateRollCore takes over with it still up.
   if (welcome.booster) await animateBoosterOpen(welcome.booster, { displayName, profileImage, twitchId: event.twitchId });
-  document.getElementById('roll-panel').classList.remove('visible');
-  await sleep(450);
+  // No pause here — the pack has faded; the roll follows immediately (animateRollCore also
+  // skips its slide-wait since the board is already up), so the die throw is near-instant.
 }
 
 // ── Full roll animation sequence ──────────────────────────────────────────────
@@ -679,12 +728,64 @@ function applyRankGlow(twitchId) {
   refreshTokenRankGlow();
 }
 function refreshTokenRankGlow() {
+  const top = isTopRank(_stripTwitchId);
   const wrap = document.getElementById('strip-avatar-wrap');
-  if (wrap) wrap.classList.toggle('gold-rank', isTopRank(_stripTwitchId));
+  if (wrap) wrap.classList.toggle('gold-rank', top); // round-avatar spinning ring
+  const tok = document.getElementById('strip-token');
+  if (tok) tok.classList.toggle('gold-rank', top);   // gates the animal glow/sparkles/portrait frame
+}
+
+// ── Camera (board scroll) for the current TURN ────────────────────────────────
+// The character walks RIGHT across the left half of the board freely; once it reaches the
+// MIDDLE (CAM_LOCK) the board scrolls to keep it there (so there's always road ahead). On the
+// LAST throw of a multi-roll turn the lock is released to the right EDGE so the character can
+// finish near the end of the screen without an unnecessary pan. State persists across the throws
+// of one turn (a multi-roll accumulates position instead of resetting to the left each throw).
+const CAM_LOCK = 3;        // middle anchor: the furthest screen slot the token rests at mid-turn
+let _camScroll = 0;        // tiles the board is scrolled left
+let _camCharDom = 0;       // DOM index of the character's current tile
+let _camScreenIdx = 0;     // screen slot the token sits at (0 = left anchor)
+let _camPositions = [];    // fixed screen-slot positions (measured at turn start, scroll 0)
+let _camTileStep = 194;    // px per tile
+
+// Advance the character ONE board tile, scrolling the board only if it would pass `cap`.
+function camAdvanceOne(cap, onReveal) {
+  const strip = document.getElementById('tile-strip');
+  const token = document.getElementById('strip-token');
+  _camCharDom += 1;
+  if (_camCharDom - _camScroll > cap) _camScroll = _camCharDom - cap; // hit the lock → scroll instead
+  _camScreenIdx = _camCharDom - _camScroll;
+  if (onReveal) onReveal(_camCharDom);
+  revealStripTile(_camCharDom);
+  if (typeof playTok === 'function') playTok();
+  strip.style.transition = 'transform 0.42s cubic-bezier(0.33, 1, 0.68, 1)';
+  strip.style.transform = `translateX(${-_camScroll * _camTileStep}px)`;
+  const slot = _camPositions[_camScreenIdx] || _camPositions[_camPositions.length - 1];
+  if (slot) document.getElementById('strip-token').style.left = slot.centerX + 'px'; // walk (CSS-eased)
+}
+
+// Hop the character `count` tiles with the camera, vertical-bouncing on each step.
+function camHopTiles(count, cap, onReveal) {
+  return new Promise((resolve) => {
+    const inner = document.getElementById('strip-bounce');
+    let i = 0;
+    function step() {
+      if (i >= count) { resolve(); return; }
+      i++;
+      camAdvanceOne(cap, onReveal);
+      inner.classList.remove('hopping');
+      void inner.offsetWidth;
+      inner.classList.add('hopping');
+      setTimeout(() => { inner.classList.remove('hopping'); setTimeout(step, 70); }, 420);
+    }
+    step();
+  });
 }
 
 async function animateRollCore(event, opts = {}) {
   const { displayName, profileImage, dice, fromTile, toTile, effect, passedStart } = event;
+  const _panel = document.getElementById('roll-panel');
+  const _alreadyUp = _panel.classList.contains('visible');
 
   // ── Setup ──
   document.getElementById('strip-avatar').src = profileImage || '';
@@ -695,24 +796,46 @@ async function animateRollCore(event, opts = {}) {
   document.getElementById('strip-coins').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
   hideEffectResult();
-  buildTileStrip(fromTile, toTile);
 
-  // ── 1. Board + character slide up ──
-  document.getElementById('roll-panel').classList.add('visible');
+  // ── Camera-follow board ──
+  // First throw of a turn → build a fresh strip (character at the LEFT, camera reset). Continuation
+  // throws of a multi-roll KEEP the strip + camera so the character holds its position (it doesn't
+  // snap back to the left); the camera only resets on a new turn.
+  const isFirstOfTurn = !(event.seq && event.seq.index > 0);
+  const strip = document.getElementById('tile-strip');
+  if (isFirstOfTurn) {
+    buildTileStrip(fromTile, toTile);
+    _camScroll = 0; _camCharDom = 0; _camScreenIdx = 0;
+  }
+  // Make sure there are enough forward tiles for this throw's advance + the road shown ahead.
+  const _tilesNow = strip.querySelectorAll('.strip-tile');
+  const _needLen = _camCharDom + dice + STRIP_FORWARD + 1;
+  if (_needLen > _tilesNow.length && typeof appendStripTiles === 'function') {
+    const lastId = Number(_tilesNow[_tilesNow.length - 1].dataset.tileId);
+    appendStripTiles(lastId, _needLen - _tilesNow.length);
+  }
 
-  // Wait for layout to be ready
+  // ── Board + character slide up ──
+  _panel.classList.add('visible');
   await nextFrame();
-  const positions = getStripTilePositions();
-  if (!positions.length) return;
 
-  // Fixed strip: the character's tile is index 0, and the landing is `dice` tiles in.
-  const fromIdx = 0;
-  const toIdx   = Math.min(event.dice, positions.length - 1);
-  positionTokenVertically(positions[fromIdx]);
-  snapTokenX(positions[fromIdx].centerX);
+  if (isFirstOfTurn) {
+    _camPositions = getStripTilePositions(); // fixed screen slots, measured un-scrolled
+    if (!_camPositions.length) return;
+    _camTileStep = (_camPositions.length > 1) ? (_camPositions[1].centerX - _camPositions[0].centerX) : 194;
+    positionTokenVertically(_camPositions[0]);
+    snapTokenX(_camPositions[0].centerX);
+  }
+  if (!_camPositions.length) return;
 
-  // ── 2. Wait for panel slide to finish + small pause ──
-  await sleep(600);
+  // Camera lock: mid-turn the character rests at the MIDDLE (CAM_LOCK). The LAST throw of a
+  // multi-roll releases the lock to the right EDGE so it can finish at the end of the screen
+  // without an unnecessary pan. A single throw uses the middle lock (so 4–6 still pans after 3).
+  const isLastOfMulti = !!(event.seq && event.seq.multi && event.seq.last);
+  const cap = isLastOfMulti ? STRIP_FORWARD : CAM_LOCK;
+
+  // ── Wait for panel slide (first throw) / brief settle (continuation) ──
+  await sleep(isFirstOfTurn ? (_alreadyUp ? 120 : 600) : 80);
 
   // ── 3. Die spawns above the character ──
   spawnDice();
@@ -749,6 +872,8 @@ async function animateRollCore(event, opts = {}) {
     const spent = event.extraRoll ? Math.max(0, event.newDice - 1) : event.newDice;
     popBadge('strip-dice', `🎲 ${spent} left`);
   }
+  // This throw's daily die has now been SHOWN as spent → the !dice popup reflects it from here.
+  if (event.seq && event.seq.multi && _pendingMultiThrows[event.twitchId] > 0) _pendingMultiThrows[event.twitchId]--;
   // This week's coins, shown just above the dice-left badge (stays until the panel hides).
   showWeeklyCoins(event);
 
@@ -756,41 +881,45 @@ async function animateRollCore(event, opts = {}) {
   // rolls toward it, then is cleared the instant the landing tile is revealed —
   // BEFORE the highlight — so you never see plot + highlight together. Other house
   // tiles passed along the way keep their plot.
-  const onHopReveal = (current) => {
-    if (current === toIdx && effect.type === 'house' && event.house && event.house.action === 'build') {
-      const landingTile = document.querySelectorAll('.strip-tile')[toIdx];
+  // The character's position ACCUMULATES across a multi-roll turn, so the landing tile's DOM
+  // index is the running index, not just `dice`.
+  const throwStartDom = _camCharDom;
+  const landingDom = throwStartDom + dice;
+  const onHopReveal = (currentDom) => {
+    if (currentDom === landingDom && effect.type === 'house' && event.house && event.house.action === 'build') {
+      const landingTile = document.querySelectorAll('.strip-tile')[landingDom];
       landingTile?.parentElement?.querySelector('.tile-plot')?.remove();
     }
   };
 
-  // Some tiles the move PASSES OVER are "events" the character STOPS for on the way: passing
-  // START (collect salary, money up) and passing an owned cafe (pay the toll, money down).
-  // We hop segment-by-segment, play each stop, then carry on to the landing tile.
-  // An animal token plays its jump cycle while sliding across tiles, then idles on landing.
-  const hopSeg = (from, to) => new Promise((res) => {
-    // ~24fps ≈ one jumpUp+jumpFall cycle per 0.42s tile arc, so the sprite rises on the way
-    // up and falls on the way down (roughly synced to the parabola).
+  // Hop a run of `count` tiles with the camera, running the animal's jump clip across it
+  // (~24fps ≈ one jumpUp+jumpFall cycle per 0.42s tile arc), then settle back to idle.
+  const hopRun = async (count) => {
+    if (count <= 0) return;
     if (animalActive()) tokenSprite.play('jump', { loop: true, fps: 24 });
-    hopTokenAcrossStrip(positions, from, to, null, () => { if (animalActive()) tokenSprite.idle(); res(); }, onHopReveal);
-  });
+    await camHopTiles(count, cap, onHopReveal);
+    if (animalActive()) tokenSprite.idle();
+  };
+
+  // Some tiles the move PASSES OVER are "events" the character STOPS for on the way: passing
+  // START (collect salary) and passing an owned cafe (pay the toll). These are OFFSETS within
+  // this throw (1..dice-1); we hop run-by-run, play each stop, then carry on to the landing.
   const sz = (typeof BOARD_SIZE === 'number') ? BOARD_SIZE : 24;
   const stops = [];
-  // Passing START (not landing on it → toTile !== 0): collect salary.
   if (event.passedStart && event.toTile !== 0 && typeof event.salary === 'number' && event.salary > 0) {
-    const startIdx = (sz - (event.fromTile % sz)) % sz; // strip index of board tile 0
-    if (startIdx > fromIdx && startIdx < toIdx) stops.push({ idx: startIdx, kind: 'start' });
+    const startOff = (sz - (event.fromTile % sz)) % sz; // tiles from fromTile to board tile 0
+    if (startOff > 0 && startOff < dice) stops.push({ off: startOff, kind: 'start' });
   }
-  // Passing an owned cafe: pay the toll.
   if (event.cafeToll) {
-    const cafeIdx = (event.cafeToll.tileId - event.fromTile + sz) % sz;
-    if (cafeIdx > fromIdx && cafeIdx < toIdx) stops.push({ idx: cafeIdx, kind: 'cafe' });
+    const cafeOff = (event.cafeToll.tileId - event.fromTile + sz) % sz;
+    if (cafeOff > 0 && cafeOff < dice) stops.push({ off: cafeOff, kind: 'cafe' });
   }
-  stops.sort((a, b) => a.idx - b.idx);
+  stops.sort((a, b) => a.off - b.off);
 
   let weeklyRunning = (typeof event.weeklyCoinsBefore === 'number') ? event.weeklyCoinsBefore : null;
-  let cursor = fromIdx;
+  let cursorOff = 0;
   for (const stop of stops) {
-    await hopSeg(cursor, stop.idx);
+    await hopRun(stop.off - cursorOff);
     if (stop.kind === 'start') {
       if (weeklyRunning != null) weeklyRunning += (event.salary || 0);
       await animateStartPass(event.salary || 0, weeklyRunning);
@@ -798,10 +927,12 @@ async function animateRollCore(event, opts = {}) {
       if (weeklyRunning != null) weeklyRunning = Math.max(0, weeklyRunning - (event.cafeToll.amount || 0));
       if (typeof animateCafeToll === 'function') await animateCafeToll(event.cafeToll, weeklyRunning);
     }
-    cursor = stop.idx;
+    cursorOff = stop.off;
   }
-  await hopSeg(cursor, toIdx);
-  await playLandingEffect(event, displayName, profileImage, effect, toIdx, passedStart, opts);
+  await hopRun(dice - cursorOff);
+  // Highlight the destination tile (the camera left it sitting under the token).
+  if (typeof revealStripTile === 'function') revealStripTile(landingDom, true);
+  await playLandingEffect(event, displayName, profileImage, effect, landingDom, passedStart, opts);
 }
 
 // Passing START: stop on the tile, collect salary (money up + coins + lap fanfare), then

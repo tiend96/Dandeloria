@@ -100,23 +100,34 @@ function positionTokenVertically(tilePos) {
   token.style.top    = 'auto';
 }
 
-// ── Hop across strip tiles ────────────────────────────────────────────────────
-// onReveal(idx) fires the instant a tile is about to be revealed/highlighted — use
-// it for things that must happen just BEFORE the highlight (e.g. clearing a house plot).
+// ── Hop across strip tiles (CAMERA-FOLLOW) ────────────────────────────────────
+// The character stays put at the LEFT anchor and the BOARD scrolls left under it, one tile
+// per hop — so old tiles slide off the left and fresh tiles slide in from the right, and the
+// character never "teleports" back to the left between throws (it's always at the anchor).
+// onReveal(idx) fires the instant a tile is about to be revealed — use it for things that must
+// happen just BEFORE the reveal (e.g. clearing a house plot, marking the landing tile).
 function hopTokenAcrossStrip(tilePositions, fromIdx, toIdx, onEachStep, onDone, onReveal) {
   const inner = document.getElementById('strip-bounce');
+  const strip = document.getElementById('tile-strip');
+  // px per tile, from the measured (un-scrolled) layout.
+  const tileStep = (tilePositions.length > 1)
+    ? (tilePositions[1].centerX - tilePositions[0].centerX)
+    : 194;
   let current = fromIdx;
 
   function step() {
     if (current >= toIdx) { if (onDone) onDone(); return; }
     current++;
-    const pos = tilePositions[current];
 
     if (onReveal) onReveal(current);
     revealStripTile(current);
     playTok();
-    setTokenX(pos.centerX);
+    // Scroll the board left so tile `current` slides under the fixed anchor (the token's X
+    // never changes — only the world moves).
+    strip.style.transition = 'transform 0.42s cubic-bezier(0.33, 1, 0.68, 1)';
+    strip.style.transform = `translateX(${-current * tileStep}px)`;
 
+    // The character still does its vertical hop in place (squash/jump) on each step.
     inner.classList.remove('hopping');
     void inner.offsetWidth;
     inner.classList.add('hopping');

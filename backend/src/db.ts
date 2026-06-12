@@ -193,8 +193,11 @@ const stmts = {
   // Daily grant: accumulates +DAILY_DICE per day, capped per bucket.
   grantDailyDice: db.prepare(`UPDATE viewers SET daily_dice = MIN(daily_dice + ${DAILY_DICE}, ${DICE_CAP})`),
 
-  // Season (weekly) reset: wipe the coin leaderboard AND zero every dice bucket.
-  resetSeason: db.prepare(`UPDATE viewers SET weekly_coins = 0, coins = 0, daily_dice = 0, watch_dice = 0, welcome_dice = 0`),
+  // Season (weekly) reset: wipe the coin leaderboard AND zero every dice bucket, AND re-arm the
+  // first-timer welcome (`welcomed = 0`) so EVERY player — old ones too — gets the welcome again on
+  // their FIRST roll of the new week: the 7-die welcome bag + a welcome pack + parked on START with
+  // the starting balance. Combined with the +DAILY_DICE startup grant → 3 daily + 7 welcome, watch 0.
+  resetSeason: db.prepare(`UPDATE viewers SET weekly_coins = 0, coins = 0, daily_dice = 0, watch_dice = 0, welcome_dice = 0, welcomed = 0`),
 
   addWatchMinutes: db.prepare(`
     UPDATE viewers SET watch_minutes = watch_minutes + @minutes WHERE twitch_id = @twitch_id
@@ -274,6 +277,16 @@ export function getOrCreateViewer(
 
 export function getViewer(twitchId: string): Viewer | undefined {
   return stmts.getViewer.get(twitchId) as Viewer | undefined;
+}
+
+/** Resolve a viewer by login username OR display name (case-insensitive). Used by the
+ *  targeted `!rank <name>` / `!dice <name>` commands. Returns undefined if no such player. */
+export function getViewerByName(name: string): Viewer | undefined {
+  const n = name.trim().replace(/^@/, ''); // tolerate a leading @ from "@name" mentions
+  if (!n) return undefined;
+  return db.prepare(
+    `SELECT * FROM viewers WHERE LOWER(username) = LOWER(?) OR LOWER(display_name) = LOWER(?) LIMIT 1`
+  ).get(n, n) as Viewer | undefined;
 }
 
 /** Set (or clear with null) a viewer's chosen character skin. */
@@ -389,6 +402,8 @@ const cardStmts = {
     ON CONFLICT(twitch_id, card_id) DO UPDATE SET count = count + 1
   `),
   allForViewer: db.prepare(`SELECT card_id, count FROM viewer_cards WHERE twitch_id = ?`),
+  decrement: db.prepare(`UPDATE viewer_cards SET count = count - 1 WHERE twitch_id = ? AND card_id = ? AND count > 0`),
+  deleteEmpty: db.prepare(`DELETE FROM viewer_cards WHERE twitch_id = ? AND card_id = ? AND count <= 0`),
 };
 
 /** Record a pulled card; returns the new total count and whether it was a first-time obtain. */
@@ -398,6 +413,16 @@ export function recordCardPull(twitchId: string, cardId: string): { count: numbe
   cardStmts.upsert.run(twitchId, cardId);
   const after = cardStmts.getCount.get(twitchId, cardId) as { count: number };
   return { count: after.count, isNew };
+}
+
+/** Consume ONE copy of a card when its effect activates (one-time use). Returns true if a
+ *  copy was actually removed (the row is deleted once the count hits 0). */
+export function consumeCard(twitchId: string, cardId: string): boolean {
+  const before = cardStmts.getCount.get(twitchId, cardId) as { count: number } | undefined;
+  if (!before || before.count <= 0) return false;
+  cardStmts.decrement.run(twitchId, cardId);
+  cardStmts.deleteEmpty.run(twitchId, cardId);
+  return true;
 }
 
 /** card_id → owned count for a viewer (only cards they own appear). */
@@ -592,6 +617,16 @@ export function clearCardsByUsername(username: string): boolean {
     `DELETE FROM viewer_cards WHERE twitch_id IN (SELECT twitch_id FROM viewers WHERE LOWER(username) = LOWER(?))`
   ).run(username.trim());
   return result.changes > 0;
+}
+
+/** Clear ONE viewer's cards by twitch id. Returns true if any were removed. */
+export function clearCardsByTwitchId(twitchId: string): boolean {
+  return db.prepare(`DELETE FROM viewer_cards WHERE twitch_id = ?`).run(twitchId).changes > 0;
+}
+
+/** Wipe EVERY viewer's card collection (keeps the players themselves). Returns rows deleted. */
+export function clearAllCards(): number {
+  return db.prepare(`DELETE FROM viewer_cards`).run().changes;
 }
 
 /** Wipe ALL players: every viewer + their cards + their houses + cafes. Leaves auth tokens and meta intact. */

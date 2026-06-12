@@ -3,8 +3,8 @@
 let leaderboardData = { weekly: [], allTimeMoney: [], allTimeDice: [] };
 let lbHideTimer = null;
 
-// The current Top 5 by THIS WEEK's money — they get the gold shimmer frame on their
-// token + leaderboard row. Refreshed on every leaderboard broadcast.
+// The current Top 5 by THIS WEEK's money — they get the gold shimmer frame (or, with a
+// character skin, the golden flame) on their moving token. Refreshed on every leaderboard broadcast.
 let topRankIds = new Set();
 function isTopRank(twitchId) { return !!twitchId && topRankIds.has(twitchId); }
 
