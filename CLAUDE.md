@@ -57,13 +57,19 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   `resolveTileEffect(tile)`, and tunables: `DAILY_DICE` (3), `DICE_CAP`
   (6, per-bucket), `WATCH_BONUS_INTERVAL_MINUTES` (30), `DAILY_GRANT_HOUR` (10 — local hour for both
   the daily grant and the Monday season reset), `START_SALARY` (100), the House Rent knobs
-  `HOUSE_RENT_PERCENT` (0.15), `HOUSE_STEAL_ROLL` (6), `PROPERTY_OWNER_DICE` (2 — free dice for landing
-  on your OWN house/cafe, instead of coins), the percent-tax knob
+  `HOUSE_RENT_PERCENT` (0.15 = level-1 rent), `HOUSE_STEAL_ROLL` (6), `PROPERTY_OWNER_DICE` (2 — free dice
+  for landing on your OWN house/cafe, instead of coins), the **property-leveling** knobs `PROPERTY_MAX_LEVEL`
+  (5), `PROPERTY_USES_PER_LEVEL` (3), `HOUSE_RENT_LEVEL_STEP` (0.04 added per level) + `CAFE_TOLL_CAP_LEVEL_STEP`
+  (18) with helpers `houseRentForLevel`/`cafeTollCapForLevel`/`houseLevelName`/`cafeLevelName` (see **House
+  Rent tiles → Property leveling**), the percent-tax knob
   `TAX_PERCENT_SHARE` (0.25), the Cafe knobs `CAFE_TOLL_PERCENT` (0.07) + `CAFE_TOLL_MIN`
   (5) + `CAFE_TOLL_CAP` (50), the Gamble knobs
   `GAMBLE_OUTCOMES` (die→% of coins) + `GAMBLE_MIN_GAIN` (40), the Jackpot knobs `JACKPOT_MIN`
-  (250 floor/reseed) + `JACKPOT_TAX_SHARE` (1.0), and the Duel knob `DUEL_RANK_BIAS` (1 — rank-weighting
-  of the rival pick; `pickRankWeightedIndex`). `duel`/`house`/`cafe`/`gamble`/`jackpot`/`tax-percent`
+  (250 floor/reseed) + `JACKPOT_TAX_SHARE` (1.0), and the Duel knobs `DUEL_RANK_BIAS` (1 — rank-weighting
+  of the rival pick; `pickRankWeightedIndex`) + `DUEL_HEARTS` (3) + `DUEL_STEAL_SHARE` (0.25) +
+  `DUEL_FLAWLESS_SHARE` (0.40), the lap-level knobs `LEVEL_MILESTONE_LAPS` (3) + `LEVEL_MILESTONE_DICE` (2)
+  (+ `LEVEL_TIERS`/`levelForLaps`/`levelTier` helpers), and the tile-bump knobs `BUMP_PERCENT` (0.06) +
+  `BUMP_CAP` (40). `duel`/`house`/`cafe`/`gamble`/`jackpot`/`tax-percent`
   resolve their full effect in `processRoll` (they need DB state / current coins / a second die);
   `resolveTileEffect` only returns the base label for them.
 - **`cards.ts`** — pure card data/logic. `CARDS` (10 cards: 3×1★ / 2×2★ / 2×3★ / 2×4★ / 1×5★; each
@@ -88,9 +94,12 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   `isAnimalKey()`. Pure FS/data — no DB. See **Skins** below.
 - **`db.ts`** — SQLite schema + prepared statements. Tables: `viewers` (dice are three buckets:
   `daily_dice` + `watch_dice` + one-time `welcome_dice`; plus `welcomed`, `lifetime_earned`,
-  `dice_used`, `skin` — the chosen Fat Animal key or null), `auth_tokens`, `viewer_cards`,
-  `houses` (House Rent ownership keyed by board `tile_id` → owner), `cafes` (Cafe ownership,
-  same shape as `houses`), `events` (dashboard activity log — `recordEvent`/`getRecentEvents`),
+  `dice_used`, `skin` — the chosen Fat Animal key or null), `auth_tokens`, `viewer_cards` (the usable
+  card INVENTORY, counts; wiped on the weekly reset + decremented on use), `viewer_collection` (the
+  PERMANENT "ever owned" set backing the `!collection` book — never wiped by the reset),
+  `houses` (House Rent ownership keyed by board `tile_id` → owner, **+ `level`/`progress`** for property
+  leveling; `buildHouse`/`stealHouse`/`addHouseUse`/`setHouseLevel`), `cafes` (Cafe ownership, same shape +
+  leveling), `events` (dashboard activity log — `recordEvent`/`getRecentEvents`),
   `meta` (key/value, e.g.
   `last_daily_grant` / `last_season_reset`). NOTE: `CREATE TABLE IF NOT EXISTS`
   does NOT migrate an existing `data/game.db` — new columns need a guarded `ALTER TABLE ... ADD
@@ -98,8 +107,10 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   and the `skin` column). `setViewerSkin(twitchId, skin)` persists the chosen animal (null = clear).
 - **`twitch.ts`** — Twurple auth (`RefreshingAuthProvider`) + EventSub WS. Avatar lookups go through a
   cached `getAvatar()` (≤1 Helix call/user/30min, never throws) so a rate-limited lookup can't drop a
-  command. Chat commands: `!roll` / **`!roll N`** / **`!rollN`** (matched by `/^!roll\s*(\d*)$/`; throws ALL
-  daily dice if any, else N watch dice — N defaults to 1; see **Dice economy**),
+  command. Chat commands: `!roll` (dump ALL daily dice if any, else 1 watch/welcome) / **`!roll N`** / **`!rollN`**
+  (up to N dice ACROSS all buckets) / **`!roll all`** (`/max`/`/everything` — deplete EVERY bucket); the
+  parser is `isAll` (`/^!roll\s*(all|max|everything)$/`) else `/^!roll\s*(\d*)$/`, passing `mode`
+  `'default'|'count'|'all'` to `onRoll` (= `processTurn`); see **Dice economy**),
   `!leaderboard`, `!reset <user>` (broadcaster-only), `!dice [name]`, `!money`/`!rank`/`!coins [name]`
   (the last two accept an optional **`name`** / **`@name`** to show ANOTHER player's stats — resolved by
   login or display name via `getViewerByName`, silent no-op if unknown), `!cards`/`!inventory`, `!collection`,
@@ -113,7 +124,7 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   `channel:manage:redemptions` scope → re-auth at `/auth/login`).
 - **`cron.ts`** — `node-cron` jobs. node-cron does NOT fire missed schedules, so daily grant and
   season reset use **persistent catch-up** keyed off `meta`: on startup AND at the `DAILY_GRANT_HOUR`
-  tick, `maybeResetSeason()` (zero coins+dice + re-arm the welcome on a new week — Monday 10am) runs first, then
+  tick, `maybeResetSeason()` (zero coins+dice + re-arm the welcome + **demolish all property** on a new week — Monday 10am) runs first, then
   `maybeGrantDaily()` (+3, capped). Both stamp their period so they fire once and survive restarts.
   Plus a **1-min** chatter poll awarding watchtime dice (`+POLL_MINUTES` progress per poll, a die per 30
   min present, cap 6) — `POLL_MINUTES`/the cron expr must stay in sync.
@@ -216,28 +227,34 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   `welcome_dice` bag (`WELCOME_DICE` = 7, see Welcome below) that ignores the cap. A roll spends
   **daily first, then watchtime, then the welcome bag last**. A `roll-again` tile refunds the spent
   die to its bucket (net 0; the welcome bag's refund isn't capped).
-- **A TURN = one redeem / `!roll[ N]` / `/api/roll`** (entry point `processTurn(…, count=1)`, which holds
-  the debounce; `processRoll` is one *single* throw and returns a boolean). **TWO PHASES:**
-  - **DAILY phase** — if the player has **daily** dice, a `!roll` (or `!roll N`, or a **redeem**) **ALWAYS
-    throws ALL of them** in one seamless multi-throw turn; **`count` is ignored** here. A **roll-again**
-    refund / **property +2** die bumps `newDaily` back up so the phase naturally **continues** (loop
-    re-checks daily each iteration; hard cap 60).
-  - **WATCH phase** — once daily dice are gone, **`count` governs the watch/welcome dice**: `!roll` = **1**
-    die, **`!roll N`** / **`!rollN`** (and `/api/roll?count=N`) = **up to N**, clamped to `MAX_ROLL_COUNT`
-    (20) and stopping early the moment they run out. A **redeem is always 1**.
-  - Each throw's `roll` broadcast carries `seq: {index, multi, last}`. `last` = (DAILY phase) `newDaily <= 0`,
-    or (WATCH phase) `newDice <= 0 || index >= count-1`; a single non-multi throw is always `last`. The
-    overlay keeps the board **UP** until `last` (`moreToCome = !seq.last`), then drops it → board up → throw
-    → resolve → throw → … → board down. (`processTurn` passes `phase` + `count` in the seq; the broadcast
-    only carries `{index, multi, last}`.)
+- **A TURN = one redeem / `!roll[ N|all]` / `/api/roll`** (entry point `processTurn(…, count=1, mode)`, which
+  holds the debounce; `processRoll` is one *single* throw and returns a boolean). Every throw spends in bucket
+  order **daily → watch → welcome**. **THREE `mode`s:**
+  - **`'default'`** (bare `!roll` / a **redeem**) — if the player has **daily** dice, **throw the WHOLE daily
+    bucket** in one seamless multi-throw turn (`count` irrelevant; a **roll-again** refund / **property +2** die
+    tops daily back up so the dump naturally continues, hard cap 60); otherwise a **single** watch/welcome throw.
+  - **`'count'`** (`!roll N` / `!rollN`, `/api/roll?count=N`) — **up to N throws ACROSS all buckets** (so 3 daily
+    + 3 watch with `!roll 6` rolls all 6, spilling daily→watch→welcome), clamped to `MAX_ROLL_COUNT` (20),
+    stopping the moment total dice hit 0.
+  - **`'all'`** (`!roll all`/`max`/`everything`, `/api/roll?all=1`) — **deplete EVERY bucket** until none remain
+    (loops while total > 0, so roll-again refunds get re-thrown too; safety cap 100, ignores `MAX_ROLL_COUNT`).
+  - Each throw's `roll` broadcast carries `seq: {index, multi, last}`. `last` = (`'default'` daily-dump) `newDaily
+    <= 0`, else `newDice <= 0 || index >= count-1` (`newDice` is the **TOTAL** across buckets, so the same formula
+    spans buckets — `'count'` ends at N or empty, `'all'` ends at empty since `count` is 100); a single non-multi
+    throw is always `last`. The overlay keeps the board **UP** until `last` (`moreToCome = !seq.last`), then drops
+    it → board up → throw → resolve → throw → … → board down. (The broadcast only carries `{index, multi, last}`.)
 - **Live `!dice` during a multi-throw:** the backend spends the whole turn's dice instantly, so the overlay
   tracks `_pendingMultiThrows` (a **per-`twitchId` map** of throws received but not yet SHOWN) and
   `renderDiceCard` adds the roller's own pending count back — the popup reads the live count (ticks
   3→2→1→0 as throws land) instead of an instant 0. (Keyed per player so one person's multi-roll never
   inflates **other** viewers' `!dice` counts — the `dice-info` payload carries `twitchId`.)
 - Daily grant: `+DAILY_DICE` (3) accumulating, capped, at `DAILY_GRANT_HOUR` (10am local), once/day.
-- Season reset: Monday 10am, zeros coins + **all three** dice buckets **and re-arms the welcome**
-  (`welcomed = 0` for EVERYONE — see `resetSeason` in db.ts). Runs **before** the daily grant so a fresh
+- Season reset: Monday 10am, zeros coins + **all three** dice buckets + **`laps`** (so the lap LEVEL
+  resets weekly too), **re-arms the welcome**
+  (`welcomed = 0` for EVERYONE), reseeds the jackpot pot, **wipes the usable card INVENTORY**
+  (`viewer_cards`; the permanent `viewer_collection` book is KEPT), **and demolishes ALL property** (houses +
+  cafes go back on the market — ownership is earned fresh each week; see `resetSeason` in db.ts, one
+  transaction). Runs **before** the daily grant so a fresh
   week's first startup grants +3 daily; then each player's **first roll of the week re-fires the welcome**
   (7-die welcome bag + a welcome pack + parked on START with `START_BALANCE`). Net first turn of the week:
   **3 daily + 7 welcome, watch 0**. Both reset + grant are catch-up safe (see `cron.ts`).
@@ -273,8 +290,11 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
 - `booster` tiles → `openBooster()` (server.ts): `rollBoosterSize()` (1–3 cards, 65/25/10) × `rollCard()`
   (weighted by rarity), each `recordCardPull()`'d — dupes allowed and shown as independent cards. The
   array rides on the `roll` broadcast as `booster.cards: [{ card, rarity, count, isNew }]` → overlay
-  plays the pack-rip then flips through + fans them out (single card just holds). Owned cards live in
-  `viewer_cards`; `!cards` shows inventory, `!collection` shows the book (locked silhouettes + %).
+  plays the pack-rip then flips through + fans them out (single card just holds). A pull `recordCardPull`s
+  into BOTH the usable inventory (`viewer_cards`) AND the permanent collection (`viewer_collection`).
+  `!cards` (`buildInventory(getViewerCardCounts)`) shows the **usable inventory** (wiped weekly, decremented
+  on use); `!collection` (`buildCollection(getViewerCollection)`) shows the **permanent book** of every card
+  ever owned (locked silhouettes + %) — so using/wiping a card never removes it from the collection.
 - Card auto-effects apply to **every place money moves**, not just plain tiles. `processRoll` has a
   local `cardCoins(twitchId, delta)` helper (wraps `applyCardEffects`) used by the coin/tax/bonus tile,
   **gamble**, **house** rent-paid/collect, **jackpot**, and **duel** (both sides — the attacker's gain
@@ -295,19 +315,74 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   the 🗝️ steal card activates); 🏡 blocks a die-6 → `animateProtectActivate` (flies from the house, no
   break); ⚔️ duel-protect → the defender's card activates after the duel resolves.
 
-## Duel tile (PvP)
+## Duel tile (PvP) — an HP FIGHT
 - Tile 13 (`⚔️`). On landing, `processRoll` picks a rival from the weekly Top 10 — **rank-weighted**
-  toward the top via `pickRankWeightedIndex` (`weight[i] = (N−i)^DUEL_RANK_BIAS`, the rivals being
-  best-first): `DUEL_RANK_BIAS` (live tunable, default **1**) → 0 = uniform, 1 ≈ rank-1 18%/last 2%, 2+ steeper.
-  Both roll a die; the roller (attacker) must roll **higher** to steal **25%** of the rival's coins (tie/lower =
-  nothing). A ⚔️ `duel-protect` card on the defender repels it regardless of dice (`defenderCard` in the
-  payload → animates). A win against a **broke** rival shows "won — nothing to steal" (no transfer). When
-  a gain card boosts the steal, the duel banner drops the "💰X" (the card shows the amount instead).
-  Result rides on the `roll` broadcast as `duel`; overlay plays `animateDuel` (charge → impact → winner
-  crowned), then the card activates via the `onResolved` hook. No rivals yet → `duel.skipped` (toast).
-  Coins move via `adjustCoins` (db.ts). Test: `GET /api/test/duel?username=&win=1|0&activate=<cardId>&protect=1&broke=1&myskin=<animalKey>&oppskin=<animalKey>`
-  (`myskin`/`oppskin` force the attacker's/rival's duel animal so you can preview the punch/throw/dead with two
-  animals — no need to equip a skin or have a real skinned rival).
+  toward the top via `pickRankWeightedIndex` (`weight[i] = (N−i)^DUEL_RANK_BIAS`, best-first):
+  `DUEL_RANK_BIAS` (default **1**). Then a **best-of-hearts fight**: both start with `DUEL_HEARTS` (3); each
+  **round** both roll a die simultaneously, the higher roll lands a hit (loser loses a heart), a **tie is a
+  parry** (no damage). First to **0 hearts loses**. Equal hearts + simultaneous rolls + neutral ties → a
+  **provably fair 50/50** (it's NOT the old single-roll where ties went to the defender). **Two-way stakes:**
+  the **LOSER pays `DUEL_STEAL_SHARE` (25%) of THEIR OWN coins** to the winner (`DUEL_FLAWLESS_SHARE` **40%**
+  on a flawless win — winner lost no hearts). Using the loser's % is self-balancing: a poor attacker risks
+  little, robbing the rich leader is a big haul. A ⚔️ `duel-protect` card on the rival = **+1 heart** (4 v 3),
+  consumed. Coins move via `adjustCoins`/`cardCoins` (both sides' cards apply: the **roller's** gain card on a
+  win OR loss card on a loss is the animated `cardActivation`).
+- The result rides on the `roll` broadcast as `duel` = `{ opponent, opponentSkin, attackerHearts,
+  defenderHearts, rounds: [{a,d,hit:'a'|'d'|'parry'}], win, flawless, amount, …coins/ranks…, defenderCard }`.
+  Overlay `animateDuel` (duel.js) renders the hearts and plays it **round by round**: dice spin → reveal →
+  the round WINNER **tackles** the loser (`_duelCharge`); while the loser still has hearts they just take the
+  hit (hurt + recoil, hitter charges back home), and the round that drops them to 0 is the **KO** (knocked
+  flying + `dead`, winner glides to centre + crown). Parry rounds clash in the middle (`_duelClash`). The
+  roller's coin card fires via the `onResolved` hook (gain on a win → `+amount`, loss on a loss → `−amount`).
+  No rivals yet → `duel.skipped` (toast). Tunables `DUEL_HEARTS`/`DUEL_STEAL_SHARE`/`DUEL_FLAWLESS_SHARE` are
+  on the dashboard. Test: `GET /api/test/duel?username=&win=1|0&flawless=1&protect=1&broke=1&hearts=N&activate=<cardId>&myskin=<animalKey>&oppskin=<animalKey>`
+  (pure preview, no real coin move). The **dashboard ⚔️ Duel card** has buttons for profile/profile,
+  profile/animal, animal/animal, the shield, broke-rival, and the card activations.
+
+## Lap levels (weekly progression)
+- `Level = weekly laps + 1` (`levelForLaps`/`levelTier` in game.ts). `laps` now **resets on the Monday
+  season wipe**, so the level is a fresh weekly climb (no permanent power gap; salary `salaryFor(laps)` is
+  fair each week). Tiers (`LEVEL_TIERS`): Rookie → Wanderer → Traveler → Veteran → Legend — each a title +
+  colour + a sparkle-trail intensity (`trail`, 0 = none, rising at Traveler+). The `roll` broadcast carries
+  `level`/`levelName`/`levelColor`/`levelTrail`/`leveledUp`.
+- Overlay (main.js): a **"Lv N · Tier" pill** on the strip name-row (`setStripLevel`; works for pic AND
+  animal since the name-row always shows). A **sparkle hop-trail** (`_hopTrail`, fired per hop in
+  `camAdvanceOne` when `levelTrail > 0`). On a lap (passing START) the **level-up burst** (`_levelUpBurst`,
+  from `animateStartPass`): the pill ticks up + a particle burst + a fanfare + a "⬆️ LEVEL UP!" banner.
+- **Milestone**: every `LEVEL_MILESTONE_LAPS` (3) laps → a free booster + `LEVEL_MILESTONE_DICE` (2) bonus
+  dice (rides the `roll` as `milestone`; the overlay plays a banner + the dice drop + the pack after the
+  roll). Tunables: `LEVEL_MILESTONE_LAPS`/`LEVEL_MILESTONE_DICE`. Test: `GET /api/test/level?username=&laps=N&levelup=0|1&milestone=1`.
+
+## Tile bump (pickpocket — player-on-tile interaction)
+- Landing on a tile where OTHER players are RESTING (their persisted `position`) → you mug the **single
+  RICHEST** resident for `BUMP_PERCENT` (6%) of THEIR coins, capped at `BUMP_CAP` (40). Small + capped (the
+  resident is passive); robbing whoever's sitting fattest is a gentle catch-up. NOT a new tile — it runs on
+  every landing via `getViewersAtPosition(newPos, twitchId)` (db.ts, richest-first). Coins move via
+  `adjustCoins`. The `roll` broadcast carries `tilePlayers` (residents, richest-first, `{twitchId,displayName,
+  profileImage}`) + `bump` (`{ amount, victim:{displayName, profileImage, rankBefore, rank, coinsBefore,
+  coinsAfter} }`); the robber's numbers come off the roll payload itself (`weeklyCoins` is the post-mug total
+  since the bump is the last coin change).
+- **Layer A — players on the board:** the overlay keeps `_tileResidents` (position → richest-first
+  `{twitchId,displayName,profileImage,coins}`) synced from `state` (`syncTilePlayers`), and `board.js`
+  draws **resident markers on each tile** (`renderStripResidents`, the **3 richest** + "+N", the current
+  roller `_currentRollerId` excluded): a skinned player stands as a **small static Fat Animal** (its first
+  `idle` frame — much smaller than the moving roller) **with a tiny profile pic floated above its head**
+  (`.tile-resident-mini`, so you can still tell who it is); everyone else shows their **round profile pic**.
+  The markers are bottom-anchored above the tile label (`.tile-residents` `align-items:flex-end`) so the tile
+  name stays readable. So you SEE who's parked where. `animateRollCore` ALSO seeds
+  `_tileResidents[toTile]` from the payload's `tilePlayers` so the residents are already ON the landing tile
+  as the character hops toward it (not popping in at landing — esp. on a fresh overlay / the test).
+- **The mug plays as a compact DUEL-STYLE face-off** a bit above the board (`#bump-overlay`, main.js
+  `animateBump`, before the tile's own effect): robber (you) on the LEFT, victim on the RIGHT, each with a
+  profile pic + name + a rank/money badge (the SAME `.rank-1/2/3` shine + `slotRollCoins` reel as the duel).
+  **Coins stream victim → robber** (`_coinFlowXY`, host on `<body>` so `position:fixed` is viewport-relative)
+  and **both money labels tick at the same time** (victim ↓, robber ↑), then the rank chips refresh. The board
+  token's badges + name-row are HIDDEN during the face-off so nothing floats behind it. Tunables:
+  `BUMP_PERCENT`/`BUMP_CAP`. Test: `GET /api/test/bump?username=&victims=N&amount=Y&victimCoins=Z` (**`&skins=1`**
+  gives the sample residents Fat Animals so you can preview the little animal NPCs on the tile). **Dashboard
+  cards "🏅 Lap levels" + "🥷 Tile bump"** have the buttons.
+- The lap-level **sparkle trail + level-up burst** also anchor to `_charScreenCenter` (viewport), so they
+  fire AT the character (not the top-left), for pic and animal alike.
 
 ## Skins / Characters (Fat Animals)
 - Players choose a board **character** from the "naked" Fat Animal sprites in `overlay/assets/FatAnimals/`.
@@ -366,15 +441,36 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
 - Four tiles (3/9/17/21, `🏠`). Ownership lives in the `houses` table keyed by `tile_id`. On landing,
   `processRoll` branches on the house state and rides the result on the `roll` broadcast as `house`
   (`{ action, tileId, ... }`):
-  - **build** — unowned: the first visitor builds + owns it (`setHouseOwner`). Overlay drops blocks in
-    + assembles the house with the owner's avatar/name on the roof.
+  - **build** — unowned: the first visitor builds + owns it at **level 1** (`buildHouse`). Overlay drops
+    the **CSS building blocks** in (body → windows → door → roof → chimney) + the owner's deed badge.
   - **collect** — owner lands on their own house: gets `PROPERTY_OWNER_DICE` (2) **free dice** (NOT coins
     — `propertyDie` flag → `+N` to the daily bucket, capped; overlay plays a "Dice ×2" drop). `house.dice`
-    rides on the payload.
-  - **rent** — different visitor rolls 1–5: pays `HOUSE_RENT_PERCENT` (15%) of **their own** coins to
-    the owner (`adjustCoins`).
-  - **steal** — different visitor rolls a 6 (`HOUSE_STEAL_ROLL`): seizes the house (old one crumbles,
-    a new one rebuilds for the thief; ownership transfers via `setHouseOwner`).
+    rides on the payload. **Counts as a USE** (`addHouseUse`) → tending your property helps it level up.
+  - **rent** — different visitor rolls 1–5: pays `houseRentForLevel(level)` (15% at L1, **scales with the
+    house's level**) of **their own** coins to the owner (`adjustCoins`). Rent paid in is a **USE** → grows
+    the owner's house (`addHouseUse`).
+  - **steal** — different visitor rolls a 6 (`HOUSE_STEAL_ROLL`): seizes the house (old one crumbles, a new
+    one rebuilds for the thief; `stealHouse` transfers ownership but **KEEPS the level** and resets the
+    progress — a steal is NOT a use, so the thief inherits the building and earns the next level himself).
+- **Property leveling** (houses AND cafes — see **Property leveling** below): a property grows by USE —
+  every rent/toll collected + every owner-visit is one use; `PROPERTY_USES_PER_LEVEL` (3) uses → +1 level,
+  capped at `PROPERTY_MAX_LEVEL` (5: House → Big House → Mansion → Hotel → Grand Hotel). Higher level = more
+  rent (`HOUSE_RENT_LEVEL_STEP`). The buildings are **CSS-built** with the **falling-blocks build /
+  fly-apart crumble** animations, and **each tier is a different SHAPE**, not just taller. A house is
+  composed of **blocks** (`_houseBlock` → a gable roof on a walls box with N window floors; the door's
+  centre window is left out): **L1** small cottage → **L2** wide cottage → **L3** two-storey → **L4**
+  two-storey + a lower side **WING** (L-shape) → **L5** grand two-storey + wing + a front **PORCH** + a 2nd
+  chimney. Per-tier roof COLOUR + wall material come from `.house.lvl-N`. The **cafe** is a multi-storey
+  BUILDING (roof cornice + an upper-floor facade with window rows + the ☕ **CAFE** sign, over a striped-
+  awning shopfront) that grows by **storeys + width** per tier (1-storey → 2 → 3), distinct cornice/awning
+  colours per `.cafe.lvl-N`. `buildHouseEl`/`buildCafeEl` return arrays (bodies/roofs/windows/chimneys,
+  facade/awning) that `_buildOnStrip`/`_buildCafeOnStrip` drop piece-by-piece. The `house` payload carries
+  `level`/`leveledUp`/`levelName`; a **level-up is a build-UPON, not a demolish** — `_levelUpProperty`
+  billows a **construction smoke cloud** (`_propSmoke`) that envelops it, fades the old building out under
+  the smoke, then re-assembles the bigger tier with the normal build animation, an **"⬆️ UPGRADING" banner**
+  (`_levelUpLabel`) and an upbeat **`playPropUpgrade`** chime (NOT the crumble SFX — that's reserved for a
+  steal/takeover). **All wiped on the Monday season reset** (`resetSeason` clears houses/cafes), so every
+  week rebuilds from scratch — a fresh land-grab + grow race.
 - **Event-card precedence** (in the rent/steal branch): a 🗝️ `house-steal` card **always seizes**,
   overriding 🏡 protection. A natural die-6 also steals, but 🏡 `house-protect` blocks THAT (protection
   only defends against the dice, never the key). Logic: `dieAloneSteals = die===6 && !ownerProtected;
@@ -390,15 +486,22 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   `house` event so the strip renders the current owner. The strip draws the house behind house tiles
   whenever a player rolls past — it stands up from the board and stays (empty "for sale" plot when unowned).
 - Test: `GET /api/test/house?username=&action=build|collect|rent|steal&die=` (mutates real ownership so
-  the board stays consistent) · `GET /api/admin/clear-houses` (demolish all).
+  the board stays consistent) · **`&level=1..5`** forces the building tier · **`&levelup=1`** demos a
+  level-up on collect/rent · **`&protect=1`** (rent) a 🏡 blocking a die-6 · **`&card=1`** (steal) the 🗝️
+  override · `GET /api/admin/clear-houses` (demolish all). The **dashboard's 🏠 Property tab** has buttons
+  for every build/steal level + the protect/override/level-up cases.
 
 ## Cafe tile (the `☕` tile — own + toll-on-pass + steal-on-land + free dice on your own)
 - Tile 20 (`☕`). Ownership lives in the `cafes` table (same shape/functions as `houses`:
-  `getCafe`/`getAllCafes`/`setCafeOwner`/`clearAllCafes`). Unlike the house (rent on landing), the cafe
-  charges a **toll when a different player's move PASSES OVER it** (not lands). In `processRoll`:
-  - **landing** rides as `cafe` (`{ action, tileId, ... }`): **build** (unowned → first visitor owns it),
-    **own** (your own cafe → `propertyDie = PROPERTY_OWNER_DICE` = **2 free dice**, NOT coins; `cafe.dice`
-    rides the payload), **steal** (someone else's → seize via `setCafeOwner`). Landing alone builds/steals.
+  `getCafe`/`getAllCafes`/`buildCafe`/`stealCafe`/`addCafeUse`/`clearAllCafes`). Unlike the house (rent on
+  landing), the cafe charges a **toll when a different player's move PASSES OVER it** (not lands). It
+  **levels up by USE** exactly like the house — **the toll paid on pass-by + the owner visiting** are the
+  uses (a STEAL is not a use; the thief inherits the level). Higher level raises the toll **cap**
+  (`cafeTollCapForLevel`). See **House Rent tiles → Property leveling**. In `processRoll`:
+  - **landing** rides as `cafe` (`{ action, tileId, level, ... }`): **build** (unowned → first visitor owns
+    it at level 1 via `buildCafe`), **own** (your own cafe → `propertyDie = PROPERTY_OWNER_DICE` = **2 free
+    dice**, NOT coins, + a USE; `cafe.dice` rides the payload), **steal** (someone else's → seize via
+    `stealCafe`, level kept). Landing alone builds/steals.
     **Event-card precedence (same cards as the house):** landing tries to seize, but a 🏡 `house-protect`
     (Horsewa Squatter) on the owner BLOCKS it → `action: 'protected'` (owner keeps it; `blockedBy`/
     `protectCard`), while a 🗝️ `house-steal` ("This is mine, peasant") on the visitor OVERRIDES the shield
@@ -411,17 +514,20 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
     `cafeToll.cardActivation` (animated on the pass, separate from the landing tile's card). Rides as
     `cafeToll` (`{ tileId, owner, amount, cardActivation }`); paid via `adjustCoins`. The owner
     passing/landing on their own cafe pays nothing.
-- Overlay `js/cafe.js`: an owned cafe draws a built CSS **storefront** behind the tile (sign + ☕ + striped
-  awning + door/window, assembled like the house) with the deed badge; an unowned one shows ☕ on the tile.
-  `animateCafeOnStrip` plays build (assemble) / steal (crumble+rebuild) / own (Dice ×2 drop) / protected
-  (owner keeps it — shake + 🏡 defends, no crumble). The 🗝️-over-🏡 clash (`animateEventCardClash`) and
-  the 🏡 block (`animateProtectActivate`) reuse the house's card animations.
-  **Pass animation:** the toll is NOT shown at landing — `animateRollCore` splits the hop, so the character
-  walks ONTO the cafe tile, **stops**, `animateCafeToll` plays the "event" (lose coins / a loss card fires,
-  with a two-step money-badge roll), THEN the character continues to the landing tile and that tile resolves.
-  `buildState()` includes `cafes`; the overlay syncs a local `CAFES` map from `state` (`syncCafes`) + each
-  `cafe` event. Test: `GET /api/test/cafe?username=&action=build|steal|protected|toll|own&amount=&activate=<lossCardId>`
-  · `&card=1` (visitor 🗝️ key) · `&protect=1` (owner 🏡) · `GET /api/admin/clear-cafes`.
+- Overlay `js/cafe.js`: an owned cafe draws a built **CSS storefront** (sign + striped awning + body with
+  door/window + extra upper-floor windows per tier) behind the tile with the deed badge (+ a "Lv.N" pill);
+  an unowned one shows ☕ on the tile. `animateCafeOnStrip` plays build (blocks assemble) / steal
+  (crumble+rebuild at the inherited level) / own (Dice ×2 drop) / protected (owner keeps it — shake + 🏡
+  defends, no crumble), and on a level-up does the smoke-cloud build-upon (`_levelUpProperty`, shared with
+  the house — distinct per-tier awning colour + a Grand-Cafe flag). The toll's level-up fires fire-and-forget during the
+  pass (the storefront grows as you walk on). The 🗝️-over-🏡 clash and the 🏡 block reuse the house's card
+  animations. **Pass animation:** the toll is NOT shown at landing — `animateRollCore` splits the hop, so the
+  character walks ONTO the cafe tile, **stops**, `animateCafeToll` plays the "event" (lose coins / a loss card
+  fires, with a two-step money-badge roll), THEN continues to the landing tile and that tile resolves.
+  `buildState()` includes `cafes` (with `level`); the overlay syncs a local `CAFES` map from `state`
+  (`syncCafes`) + each `cafe` event. Test: `GET /api/test/cafe?username=&action=build|steal|protected|toll|own&amount=&activate=<lossCardId>`
+  · **`&level=1..5`** (storefront tier) · **`&levelup=1`** (demo a level-up on own/toll) · `&card=1` (visitor
+  🗝️ key) · `&protect=1` (owner 🏡) · `GET /api/admin/clear-cafes`. The **dashboard's 🏠 Property tab** has buttons.
 
 ## Percent-tax tile (the `-25%` tile)
 - Tile 11 (`-25%`). A wealth-scaling tax: `processRoll` sets `effect.coins = -floor(viewer.coins ·
@@ -453,9 +559,10 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
   `GET /api/test/jackpot?username=&fill=N&amount=N` · `GET /api/admin/jackpot?fill=N&reset=1` (read/seed).
 
 ## Data flow (a turn)
-0. `!roll[ N]` / redeem (twitch.ts) or `GET /api/roll?count=N` → `processTurn(twitchId, …, count)` —
-   debounce + two phases: DAILY = throw ALL daily dice (count ignored); WATCH = up to `count` watch/welcome
-   dice (`!roll`=1, `!roll N`=N). A redeem is always count 1 (see **Dice economy**).
+0. `!roll[ N|all]` / redeem (twitch.ts) or `GET /api/roll[?count=N|?all=1]` → `processTurn(twitchId, …, count,
+   mode)` — debounce + three modes: `'default'` (bare `!roll`/redeem) = dump ALL daily dice (else 1
+   watch/welcome); `'count'` (`!roll N`) = up to N ACROSS all buckets; `'all'` (`!roll all`) = deplete every
+   bucket (see **Dice economy**).
 1. Each `processRoll` (one throw): load/create viewer; handle no-dice and jailed (`skip_next`) cases.
 2. `rollDice()` → `advancePosition()` → `resolveTileEffect(BOARD[newPos])`.
 3. Apply card effects, salary, skip/roll-again; spend a die (daily→watch→welcome); record any booster
@@ -528,7 +635,8 @@ Frontend = vanilla HTML/JS served statically by Fastify; talks to the backend on
 - `GET /api/history?limit=&type=&user=&afterId=` — human-readable event log (afterId = poll new rows).
 
 ## Test / admin endpoints (no Twitch needed; all wired as buttons in `test.html`)
-- `GET /api/roll?username=Name` — simulate a roll.
+- `GET /api/roll?username=Name` — simulate a roll (bare = `!roll`; **`&count=N`** = `!roll N` across all
+  buckets; **`&all=1`** = `!roll all`, deplete every bucket).
 - `GET /api/test/tile?type=coin|tax|tax-percent|bonus|start|roll-again|booster` — land on any tile type
   (`tax-percent` = the `-25%` tile; `start` = land ON START = the +50% bullseye; give the user coins first).
 - `GET /api/test/startpass?username=` — PASS OVER START (stop + collect salary, then land on a tile after it).
@@ -573,7 +681,8 @@ cards), three-section leaderboard (this-week money / all-time money / all-time d
 10am persistent grant/season reset, **gacha card collection** (boosters, inventory, compact+autoscroll
 collection book, auto-effects that apply to **every** money move and are **consumed on use**), all the card/booster/activation
 animations incl. the **event-card clash** (🗝️ shatters 🏡), jail escape-roll, the **`!dice` left popup**,
-PvP **duel** tile (steal 25%; ⚔️ protect; broke-rival case), PvP **House Rent** tiles (build/rent/steal;
+PvP **duel** tile (an **HP fight** — best of 3 hearts, fair 50/50, two-way stakes: loser pays 25% / 40%
+flawless; ⚔️ protect = +1 heart; per-round tackle + KO knockback), PvP **House Rent** tiles (build/rent/steal;
 🗝️ override vs 🏡 protect; **land on your own → Dice ×2**), the PvP **Cafe** `☕` tile (own by landing with
 a built storefront, toll-on-pass with loss cards + a stop-on-the-tile pass animation, steal-on-land, **own
 → Dice ×2**), the **Gamble** `?` tile (neutral-EV %, min 💰40 win), the **Jackpot** `💰` tile (hidden

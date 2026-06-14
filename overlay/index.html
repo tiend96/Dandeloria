@@ -39,6 +39,8 @@
             <div id="strip-namerow">
               <img id="strip-portrait" alt="" />
               <div id="strip-username"></div>
+              <!-- Weekly lap level: "Lv N · Tier" pill (colour by tier). Shown for pic AND animal. -->
+              <div id="strip-level" class="hidden"></div>
             </div>
             <div id="strip-avatar-wrap">
               <img id="strip-avatar" src="" alt="" />
@@ -123,6 +125,7 @@
     <div id="duel-stage">
       <div class="duel-side" id="duel-attacker">
         <div class="duel-topper"><div class="duel-crown">👑</div><div class="duel-label"></div></div>
+        <div class="duel-hearts"></div>
         <div class="duel-die"><span>🎲</span></div>
         <div class="duel-avatar-wrap"><img class="duel-avatar" /><img class="duel-frame" alt="" /><div class="duel-animal"></div></div>
         <div class="duel-namerow"><img class="duel-portrait" alt="" /><div class="duel-name"></div></div>
@@ -131,6 +134,7 @@
       <div id="duel-vs">⚔️</div>
       <div class="duel-side" id="duel-defender">
         <div class="duel-topper"><div class="duel-crown">👑</div><div class="duel-label"></div></div>
+        <div class="duel-hearts"></div>
         <div class="duel-die"><span>🎲</span></div>
         <div class="duel-avatar-wrap"><img class="duel-avatar" /><img class="duel-frame" alt="" /><div class="duel-animal"></div></div>
         <div class="duel-namerow"><img class="duel-portrait" alt="" /><div class="duel-name"></div></div>
@@ -139,6 +143,27 @@
     </div>
     <div id="duel-projectile" class="hidden"></div>
     <div id="duel-result" class="hidden"></div>
+  </div>
+
+  <!-- Tile bump (mug): a compact two-pic face-off, a bit ABOVE the board (duel-style but
+       smaller). Robber on the left, victim on the right; coins flow victim → robber and BOTH
+       money labels tick at the same time (victim ↓, robber ↑). -->
+  <div id="bump-overlay" class="hidden">
+    <div id="bump-stage">
+      <div class="bump-side" id="bump-robber">
+        <div class="bump-tag">🥷 Mugger</div>
+        <div class="bump-pic-wrap"><img class="bump-pic" alt="" /></div>
+        <div class="bump-name"></div>
+        <div class="bump-money hidden"><span class="coin-rank"></span>🪙 <span class="coin-val">0</span></div>
+      </div>
+      <div id="bump-mid">💰</div>
+      <div class="bump-side" id="bump-victim">
+        <div class="bump-tag">💸 Robbed</div>
+        <div class="bump-pic-wrap"><img class="bump-pic" alt="" /></div>
+        <div class="bump-name"></div>
+        <div class="bump-money hidden"><span class="coin-rank"></span>🪙 <span class="coin-val">0</span></div>
+      </div>
+    </div>
   </div>
 
   <!-- Inventory / collection book popup -->

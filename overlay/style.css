@@ -1131,6 +1131,168 @@ body {
 }
 #duel-result.win  { border: 2px solid #ffd24a; box-shadow: 0 0 26px 4px rgba(255,210,74,0.5); }
 #duel-result.safe { border: 2px solid #7fc0ff; }
+#duel-result.lose { border: 2px solid #ff7a7a; box-shadow: 0 0 26px 4px rgba(255,90,90,0.45); }
+
+/* ── Duel hearts (the HP bars above each duelist) ──────────────────────────────── */
+.duel-hearts {
+  display: flex; gap: 5px; justify-content: center; align-items: center;
+  height: 30px; margin-bottom: 4px;
+}
+.duel-heart {
+  font-size: 24px; line-height: 1;
+  filter: drop-shadow(0 2px 3px rgba(0,0,0,0.5));
+  transition: opacity 0.2s;
+}
+.duel-heart.broken { opacity: 0.55; filter: grayscale(1) drop-shadow(0 2px 3px rgba(0,0,0,0.4)); }
+
+/* ── Lap level: the "Lv N · Tier" pill on the name row (colour by tier via --lvl-color) ── */
+#strip-level {
+  font-weight: 900; font-size: 14px; line-height: 1; white-space: nowrap;
+  color: #08101e; padding: 3px 9px; border-radius: 9px; margin-left: 6px;
+  background: var(--lvl-color, #9aa3b2);
+  border: 2px solid rgba(0,0,0,0.25); box-shadow: 0 2px 5px rgba(0,0,0,0.5);
+}
+#strip-level.lvlpop { animation: lvl-pop 0.6s cubic-bezier(.2,1.5,.4,1); }
+@keyframes lvl-pop {
+  0% { transform: scale(1); } 35% { transform: scale(1.5); filter: brightness(1.6); } 100% { transform: scale(1); }
+}
+/* Sparkle hop-trail (the comet streak + stars dropped behind the character as it hops). */
+.hop-spark {
+  position: absolute; left: 0; top: 0; line-height: 1;
+  animation: hop-spark 1s ease-out forwards;
+  filter: drop-shadow(0 0 7px rgba(255,228,150,0.95));
+  text-shadow: 0 0 10px rgba(255,235,160,0.95), 0 0 20px rgba(255,200,90,0.7);
+}
+@keyframes hop-spark {
+  0% { opacity: 0; transform: translate(0,0) scale(0.5) rotate(0); }
+  22% { opacity: 1; transform: translate(calc(var(--dx) * 0.3), calc(var(--dy) * 0.3)) scale(1.2) rotate(45deg); }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.9) rotate(190deg); }
+}
+/* A soft glowing "comet body" left behind on each hop — gives the trail some heft. */
+.hop-streak {
+  position: absolute; left: 0; top: 0; width: 78px; height: 30px;
+  margin-left: -39px; margin-top: -15px; border-radius: 50%;
+  background: radial-gradient(ellipse at center,
+    var(--streak-col, rgba(255,225,140,0.9)) 0%, rgba(255,210,110,0.32) 46%, transparent 72%);
+  filter: blur(2px); animation: hop-streak 0.85s ease-out forwards;
+}
+@keyframes hop-streak {
+  0% { opacity: 0; transform: scale(0.5, 0.7); }
+  25% { opacity: 0.95; transform: scale(1.2, 1); }
+  100% { opacity: 0; transform: scale(1.85, 0.55) translateY(12px); }
+}
+/* "⬆️ LEVEL UP!" banner on a lap-up. */
+.lvlup-banner {
+  position: absolute; left: 0; top: 0; transform: translate(-50%, -120%);
+  white-space: nowrap; text-align: center; font-weight: 900; font-size: 22px; color: #fff;
+  text-shadow: 0 2px 8px rgba(0,0,0,0.9), 0 0 14px rgba(255,210,90,0.95);
+  animation: lvlup-rise 1.85s ease-out forwards;
+}
+.lvlup-banner span { display: block; font-size: 15px; color: #ffe08a; }
+@keyframes lvlup-rise {
+  0% { opacity: 0; transform: translate(-50%, -90%) scale(0.7); }
+  18% { opacity: 1; transform: translate(-50%, -120%) scale(1.06); }
+  80% { opacity: 1; transform: translate(-50%, -150%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -180%) scale(1); }
+}
+
+/* ── Players resting ON a board tile (Layer A) — round pics, or a SMALL animal NPC for skinned
+   players, stacked + "+N". Anchored by the BOTTOM (a shared "ground" line just above the tile
+   label) with align-items:flex-end, so the taller animals rise UP and stand on the tile while
+   the tile name stays readable below them. ── */
+.tile-residents {
+  position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%);
+  display: flex; align-items: flex-end; z-index: 11; pointer-events: none;
+}
+.tile-resident-pic {
+  width: 32px; height: 32px; border-radius: 50%; object-fit: cover;
+  border: 2px solid #fff; background: #333; margin-left: -9px;
+  box-shadow: 0 2px 5px rgba(0,0,0,0.6);
+}
+.tile-resident-pic:first-child { margin-left: 0; }
+/* A small standing Fat Animal (idle frame) — much smaller than the moving roller's sprite. The
+   art has transparent padding under the feet, so center-bottom seats it on the ground line. */
+.tile-resident-animal {
+  position: relative;
+  width: 44px; height: 50px; margin-left: -8px; flex: none;
+  background-repeat: no-repeat; background-position: center bottom; background-size: contain;
+  filter: drop-shadow(0 2px 3px rgba(0,0,0,0.55));
+}
+.tile-resident-animal:first-child { margin-left: 0; }
+/* The tiny "who is this animal" profile pic, floated just above the animal's head. */
+.tile-resident-mini {
+  position: absolute; left: 50%; bottom: calc(100% - 8px); transform: translateX(-50%);
+  width: 19px; height: 19px; border-radius: 50%; object-fit: cover;
+  border: 1.5px solid #fff; background: #333;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.7);
+}
+.tile-resident-more { font-weight: 900; font-size: 12px; color: #fff; margin-left: 3px; margin-bottom: 4px; text-shadow: 0 1px 3px rgba(0,0,0,0.85); }
+
+/* ── Tile bump (mug) face-off — compact, a bit ABOVE the board (duel-style, smaller). Robber
+   on the left, victim on the right; coins stream victim → robber and BOTH money labels tick. ── */
+#bump-overlay {
+  position: fixed; left: 0; right: 0; top: 0; bottom: 0; z-index: 120;
+  display: flex; align-items: flex-end; justify-content: center;
+  padding-bottom: 25vh; pointer-events: none; /* sit just ABOVE the board, near the character */
+}
+#bump-overlay.hidden { display: none; }
+#bump-stage { display: flex; align-items: center; gap: 50px; transform: translateY(26px); opacity: 0; }
+#bump-overlay.active  #bump-stage { animation: bump-in  0.4s cubic-bezier(.2,1.2,.4,1) forwards; }
+#bump-overlay.closing #bump-stage { animation: bump-out 0.35s ease forwards; }
+@keyframes bump-in  { to { transform: translateY(0);    opacity: 1; } }
+@keyframes bump-out { to { transform: translateY(26px); opacity: 0; } }
+
+.bump-side { position: relative; display: flex; flex-direction: column; align-items: center; gap: 9px; will-change: transform; }
+.bump-tag {
+  font-weight: 900; font-size: 14px; color: #fff; padding: 3px 12px; border-radius: 999px;
+  background: rgba(10,14,26,0.82); border: 2px solid rgba(255,255,255,0.35);
+  text-shadow: 0 1px 3px rgba(0,0,0,0.8); white-space: nowrap;
+}
+#bump-robber .bump-tag { border-color: rgba(124,255,176,0.85); }
+#bump-victim .bump-tag { border-color: rgba(255,138,138,0.85); }
+.bump-pic-wrap { position: relative; width: 104px; height: 104px; }
+.bump-pic {
+  width: 104px; height: 104px; border-radius: 50%; object-fit: cover; display: block;
+  background: #333; border: 3px solid rgba(255,255,255,0.92); box-shadow: 0 6px 18px rgba(0,0,0,0.55);
+}
+#bump-robber .bump-pic { border-color: #7CFFB0; box-shadow: 0 0 24px 5px rgba(124,255,176,0.5); }
+#bump-victim.robbed .bump-pic { animation: bump-shake 0.5s ease; }
+@keyframes bump-shake {
+  0%,100% { transform: translateX(0) rotate(0); }
+  20% { transform: translateX(-7px) rotate(-7deg); } 50% { transform: translateX(7px) rotate(7deg); }
+  80% { transform: translateX(-4px) rotate(-4deg); }
+}
+.bump-name {
+  color: #fff; font-weight: 900; font-size: 18px; max-width: 170px; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 2px 8px rgba(0,0,0,0.95);
+}
+.bump-money {
+  position: relative; background: rgba(10,14,26,0.82); color: #fff; font-size: 18px; font-weight: 900;
+  padding: 4px 13px; border-radius: 999px; border: 2px solid rgba(255,255,255,0.45);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.45); white-space: nowrap; overflow: hidden;
+}
+.bump-money.hidden { display: none; }
+.bump-money .coin-rank { font-weight: 900; opacity: 0.95; margin-right: 1px; }
+.bump-money .coin-val { display: inline-block; will-change: transform; }
+.bump-money .coin-val.reel-up   { animation: coin-reel-up   0.12s linear infinite; }
+.bump-money .coin-val.reel-down { animation: coin-reel-down 0.12s linear infinite; }
+.bump-money .coin-val.flash-up   { color: #7CFFB0; transition: color 0.6s ease; }
+.bump-money .coin-val.flash-down { color: #FF8F8F; transition: color 0.6s ease; }
+.bump-money.rank-1 { color:#FFD24A; border-color:rgba(255,205,70,0.95); box-shadow:0 2px 8px rgba(0,0,0,0.45),0 0 14px 2px rgba(255,200,60,0.55); }
+.bump-money.rank-2 { color:#C3D4E6; border-color:rgba(200,216,232,0.95); box-shadow:0 2px 8px rgba(0,0,0,0.45),0 0 12px 2px rgba(190,210,235,0.5); }
+.bump-money.rank-3 { color:#E29A5A; border-color:rgba(205,127,50,0.95); box-shadow:0 2px 8px rgba(0,0,0,0.45),0 0 12px 2px rgba(205,127,50,0.45); }
+#bump-mid {
+  font-size: 40px; align-self: center; margin-top: 16px;
+  filter: drop-shadow(0 3px 8px rgba(0,0,0,0.6)); animation: bump-mid-pulse 0.9s ease-in-out infinite;
+}
+@keyframes bump-mid-pulse { 0%,100% { transform: scale(1) rotate(-6deg); } 50% { transform: scale(1.18) rotate(6deg); } }
+/* The coins that stream from the victim → robber pic (host on <body> so fixed = viewport). */
+.bump-coin { position: fixed; font-size: 24px; z-index: 122; pointer-events: none; animation: bump-coin-fly 0.85s cubic-bezier(.4,0,.5,1) forwards; }
+@keyframes bump-coin-fly {
+  0% { opacity: 0; transform: translate(0,0) scale(0.6); }
+  15% { opacity: 1; }
+  100% { opacity: 0.95; transform: translate(var(--x1), var(--y1)) scale(1.05); }
+}
 
 /* ── Inventory / collection panel (left column, matches the leaderboard) ───── */
 #cards-panel {
@@ -1306,6 +1468,7 @@ body {
 .house-row .hr-emoji { font-size: 20px; }
 .house-row .hr-name { font-weight: 900; }
 .house-row .hr-sale { color: rgba(255,255,255,0.45); font-style: italic; font-weight: 700; font-size: 14px; }
+.house-row .hr-lvl { margin-left: auto; color: #3a2a10; background: linear-gradient(#ffe08a,#f4c34a); border: 2px solid #b88a2a; border-radius: 8px; padding: 2px 9px; font-weight: 900; font-size: 13px; white-space: nowrap; }
 
 /* board map — a VERTICAL square loop on the LEFT, same footprint as the cards panel */
 #map-panel {
@@ -1345,47 +1508,48 @@ body {
    HOUSE RENT — build / collect / rent / steal
    ════════════════════════════════════════════════════════════════════════════ */
 
-/* ── The house component (self-contained, scalable via transform: scale) ────── */
+/* ── The house component — one or more BLOCKS side by side, bottoms aligned (a lower wing tucks
+   against the main block to make an L-shape). Scalable via transform: scale on .house.mini. ── */
 .house {
   position: relative;
-  display: flex; flex-direction: column; align-items: center;
-  width: 226px;
+  display: flex; align-items: flex-end; justify-content: center; width: max-content;
   transform-origin: bottom center;
   filter: drop-shadow(0 12px 14px rgba(0,0,0,0.35));
 }
-/* Roof — a wide triangle that overhangs the body */
+.house-block { position: relative; display: flex; flex-direction: column; align-items: center; }
+.house-block.main { z-index: 2; }                 /* main block + its roof overlap the wing */
+.house-block.wing { z-index: 1; margin-right: -10px; } /* tuck the wing against the main block */
+/* Roof — a gable triangle whose width follows the block (--rw), overhanging the walls. */
 .house-roof {
   width: 0; height: 0;
-  border-left: 113px solid transparent;
-  border-right: 113px solid transparent;
-  border-bottom: 80px solid #C0504A;
+  border-left: calc(var(--rw, 200px) / 2) solid transparent;
+  border-right: calc(var(--rw, 200px) / 2) solid transparent;
+  border-bottom: 60px solid #C0504A;
   position: relative; z-index: 3; margin-bottom: -2px;
 }
 .house-roof::after { /* roof ridge highlight */
-  content: ''; position: absolute; left: -113px; top: 78px; width: 226px; height: 6px;
-  background: #9c3f3a; border-radius: 3px;
+  content: ''; position: absolute; left: calc(var(--rw, 200px) / -2); top: 58px;
+  width: var(--rw, 200px); height: 6px; background: #9c3f3a; border-radius: 3px;
 }
 .house-chimney {
-  position: absolute; top: 8px; right: 38px; width: 26px; height: 52px; z-index: 2;
+  position: absolute; top: 2px; right: 24px; width: 20px; height: 44px; z-index: 1;
   background: linear-gradient(#b5654a, #8c4a34);
   border: 2px solid #6e3a28; border-radius: 4px 4px 0 0;
   box-shadow: inset 0 6px 0 rgba(255,255,255,0.12);
 }
+.house-chimney.chim2 { right: auto; left: 44px; top: 9px; height: 38px; }
 .house-body {
   position: relative; z-index: 2;
-  width: 182px; height: 132px;
   background: linear-gradient(#F6E8CC, #E8D2A6);
   border: 3px solid #B98E5A; border-bottom: none;
   box-shadow: inset 0 -12px 0 rgba(0,0,0,0.06);
 }
 .house-window {
-  position: absolute; top: 26px; width: 42px; height: 46px;
+  position: absolute; top: 26px; width: 40px; height: 44px;
   background: linear-gradient(150deg, #cfeaff, #8fc7f0);
   border: 3px solid #B98E5A; border-radius: 5px;
   box-shadow: inset 0 0 0 0 #fff;
 }
-.house-window:first-of-type { left: 18px; }
-.house-window:last-of-type  { right: 18px; }
 .house-window::before, .house-window::after { content: ''; position: absolute; background: #B98E5A; }
 .house-window::before { left: 50%; top: 0; width: 3px; height: 100%; transform: translateX(-50%); }
 .house-window::after  { top: 50%; left: 0; height: 3px; width: 100%; transform: translateY(-50%); }
@@ -1460,6 +1624,88 @@ body {
   pointer-events: none;
 }
 .house.mini { transform: scale(0.66); transform-origin: bottom center; }
+
+/* ── Property leveling — each tier is a different SHAPE (cottage → wide → two-storey → +wing →
+   +porch) with its own roof colour + wall material. ── */
+/* House roof colour per tier: red cottage → slate → green two-storey → teal → warm-brown grand. */
+.house.lvl-2 .house-roof { border-bottom-color: #5C7CB0; }
+.house.lvl-2 .house-roof::after { background: #46618f; }
+.house.lvl-3 .house-roof { border-bottom-color: #5AA06A; }
+.house.lvl-3 .house-roof::after { background: #468051; }
+.house.lvl-4 .house-roof { border-bottom-color: #3F9090; }
+.house.lvl-4 .house-roof::after { background: #2f6e6e; }
+.house.lvl-5 .house-roof { border-bottom-color: #9C5B3B; }
+.house.lvl-5 .house-roof::after { background: #7a4429; }
+/* Wall material per tier. */
+.house.lvl-3 .house-body { background: linear-gradient(#FBF1DC, #EEDFBE); }
+.house.lvl-4 .house-body { background: linear-gradient(#EAF0E8, #D6E2D2); border-color: #9bb09a; }
+.house.lvl-5 .house-body { background: linear-gradient(#FBF0CF, #F0DFAE); border-color: #C9A44E; }
+.house.lvl-5 .house-chimney { background: linear-gradient(#9C5B3B, #7a4429); border-color: #5e3a23; }
+/* Front porch over the entrance (Grand Hotel) — a little hip roof on two posts. */
+.house-porch {
+  position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); z-index: 4;
+  width: 92px; height: 70px;
+}
+.house-porch::before { /* porch roof */
+  content: ''; position: absolute; top: 0; left: 0; width: 92px; height: 0;
+  border-left: 12px solid transparent; border-right: 12px solid transparent;
+  border-bottom: 20px solid #9C5B3B; box-sizing: border-box;
+}
+.house-porch::after { /* two posts */
+  content: ''; position: absolute; bottom: 0; left: 6px; width: 80px; height: 56px;
+  border-left: 7px solid #efe6cf; border-right: 7px solid #efe6cf; box-sizing: border-box;
+}
+
+/* Extra upper-floor windows on a taller cafe (absolutely placed inside the storefront body). */
+.cafe-upper-win {
+  position: absolute; width: 40px; height: 34px; z-index: 1;
+  background: linear-gradient(135deg, #BFE0F2 0 60%, #D8EEFA 60%);
+  border: 3px solid #3a2a1d; border-radius: 6px;
+}
+/* Cafe awning colour per tier + gilded sign at the top tiers. */
+.cafe.lvl-2 .cafe-awning { background: repeating-linear-gradient(90deg, #3f6f63 0 25px, #cfe3da 25px 50px); }
+.cafe.lvl-3 .cafe-awning { background: repeating-linear-gradient(90deg, #6b3c1a 0 25px, #d8c3a8 25px 50px); }
+.cafe.lvl-4 .cafe-awning { background: repeating-linear-gradient(90deg, #2f5249 0 25px, #d6e4d0 25px 50px); }
+.cafe.lvl-5 .cafe-awning { background: repeating-linear-gradient(90deg, #7d1f3a 0 25px, #f4d06a 25px 50px); }
+.cafe.lvl-4 .cafe-sign, .cafe.lvl-5 .cafe-sign { filter: drop-shadow(0 0 5px #f4d06a); }
+.cafe.lvl-5 .cafe-body { border-color: #C9A44E; box-shadow: 0 4px 8px rgba(0,0,0,0.3), inset 0 0 0 3px rgba(244,208,106,0.45); }
+
+/* Level pill on the deed badge ("Lv.3"). */
+.tile-owner-lvl {
+  font-weight: 900; font-size: 12px; color: #3a2a10;
+  background: linear-gradient(#ffe08a, #f4c34a); border: 2px solid #b88a2a;
+  border-radius: 8px; padding: 1px 6px; margin-left: 5px; flex-shrink: 0;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.55); white-space: nowrap;
+}
+
+/* Construction smoke cloud during an upgrade — soft grey puffs that swell, rise and fade. */
+.prop-smoke {
+  position: absolute; left: 0; top: 0; width: var(--sz); height: var(--sz);
+  margin-left: calc(var(--sz) / -2); margin-top: calc(var(--sz) / -2); border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, rgba(232,232,236,0.95), rgba(176,176,184,0.7) 60%, rgba(150,150,160,0) 72%);
+  animation: propSmoke 1.5s ease-out forwards;
+}
+@keyframes propSmoke {
+  0%   { transform: translate(0,0) scale(0.2); opacity: 0; }
+  25%  { opacity: 0.95; }
+  100% { transform: translate(var(--dx), var(--dy)) scale(1.5); opacity: 0; }
+}
+
+/* Floating "⬆️ UPGRADING → Lv.N" banner that rises off a property when it upgrades. */
+.prop-levelup {
+  position: absolute; left: 0; top: 0; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  white-space: nowrap; text-align: center;
+}
+.prop-levelup .pl-up {
+  font-weight: 900; font-size: 19px; color: #fff; letter-spacing: 1px;
+  text-shadow: 0 2px 6px rgba(0,0,0,0.9), 0 0 12px rgba(255,210,90,0.95);
+}
+.prop-levelup .pl-tier {
+  font-weight: 900; font-size: 15px; color: #08101e;
+  background: linear-gradient(#ffe08a, #f4c34a); border: 2px solid #b88a2a;
+  border-radius: 10px; padding: 1px 10px; box-shadow: 0 2px 5px rgba(0,0,0,0.55);
+}
 /* Unowned "for sale" sign — sits IN FRONT of the tile (like the deed badge), so the
    tile and its highlight never cover it. */
 .tile-plot {
@@ -1499,24 +1745,42 @@ body {
   transform: translateX(-50%); pointer-events: none;
 }
 .cafe {
-  position: relative; width: 210px; display: flex; flex-direction: column; align-items: center;
+  position: relative; width: max-content; display: flex; flex-direction: column; align-items: center;
   filter: drop-shadow(0 12px 14px rgba(0,0,0,0.35));
 }
 .cafe.mini { transform: scale(0.66); transform-origin: bottom center; }
 
-/* Sign board on two posts, with a coffee cup. */
+/* Roof cornice — a flat parapet cap, a touch wider than the walls. */
+.cafe-roof {
+  position: relative; height: 16px; z-index: 3;
+  background: linear-gradient(#7a5236, #5e3d26); border: 3px solid #3a2a1d;
+  border-radius: 7px 7px 2px 2px; box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+}
+.cafe.lvl-2 .cafe-roof { background: linear-gradient(#4a7d70, #356054); }
+.cafe.lvl-3 .cafe-roof { background: linear-gradient(#8a5d39, #6b4527); }
+.cafe.lvl-4 .cafe-roof { background: linear-gradient(#3f5c52, #2c463d); }
+.cafe.lvl-5 .cafe-roof { background: linear-gradient(#9a2742, #71182f); border-color: #4a0f1e; }
+/* Upper-floor facade — the building walls that hold the windows + the CAFE sign band. */
+.cafe-facade {
+  position: relative; z-index: 2;
+  background: linear-gradient(#FBF2DD, #F1E6CC); border: 4px solid #3a2a1d;
+  border-top: none; border-bottom: none;
+}
+.cafe.lvl-5 .cafe-facade { background: linear-gradient(#FBF0CF, #F0DFAE); }
+
+/* "CAFE" sign board, mounted on a band at the bottom of the facade (cup + lettering). */
 .cafe-sign {
-  position: relative; width: 90px; height: 54px; margin-bottom: 20px;
-  background: #F2E7CE; border: 4px solid #3a2a1d; border-radius: 11px;
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 3px 6px rgba(0,0,0,0.3); z-index: 3;
+  position: absolute; left: 50%; bottom: 5px; transform: translateX(-50%); z-index: 4;
+  height: 32px; padding: 0 9px;
+  background: #F2E7CE; border: 3px solid #3a2a1d; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  box-shadow: 0 2px 5px rgba(0,0,0,0.35);
 }
-.cafe-sign::before, .cafe-sign::after {  /* the two posts down to the awning */
-  content: ''; position: absolute; bottom: -20px; width: 7px; height: 20px; background: #3a2a1d;
+.cafe-sign-cup { font-size: 22px; line-height: 1; }
+.cafe-sign-text {
+  font-weight: 900; font-size: 20px; letter-spacing: 2px; color: #3a2a1d;
+  font-family: Georgia, 'Times New Roman', serif;
 }
-.cafe-sign::before { left: 22px; }
-.cafe-sign::after  { right: 22px; }
-.cafe-sign-cup { font-size: 36px; line-height: 1; }
 
 /* Striped awning with a scalloped valance hanging below it. */
 .cafe-awning {

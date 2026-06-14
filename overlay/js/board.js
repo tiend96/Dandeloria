@@ -62,6 +62,8 @@ function makeStripTileWrap(tileId, stripIndex, isFrom) {
   // otherwise). Persists across rolls via the HOUSES / CAFES maps.
   if (tile.type === 'house' && typeof renderStripHouse === 'function') renderStripHouse(wrap, el, tileId);
   if (tile.type === 'cafe' && typeof renderStripCafe === 'function') renderStripCafe(wrap, el, tileId);
+  // Draw any OTHER players resting on this tile as small profile pics (Layer A).
+  if (typeof renderStripResidents === 'function') renderStripResidents(wrap, el, tileId);
 
   return wrap;
 }

@@ -19,22 +19,37 @@ export function getApiClient(): ApiClient | null {
 // COALESCE). This NEVER throws, so it can never drop a command.
 const AVATAR_TTL_MS = 30 * 60 * 1000;
 const avatarCache = new Map<string, { url: string; ts: number }>();
+const avatarRefreshing = new Set<string>(); // de-dupe in-flight Helix refreshes per user
 
-async function getAvatar(userId: string): Promise<string> {
+// Best-effort avatar, SYNCHRONOUS. Returns whatever we have cached right now (or '' if we
+// have nothing yet) and kicks off a background refresh when the entry is missing/stale. The
+// roll path must NEVER await Helix: it's rate-limited, so during a burst of commands the
+// lookups queue up behind Twurple's limiter and an uncached user's roll gets delayed out of
+// order — or starved entirely under 429 backoff — while it waits for a purely cosmetic url.
+// The DB COALESCEs the stored image, so '' just keeps the viewer's last-known avatar; the
+// warmed cache fills the picture in on their next command.
+function cachedAvatar(userId: string): string {
   const hit = avatarCache.get(userId);
-  if (hit && Date.now() - hit.ts < AVATAR_TTL_MS) return hit.url;
+  if (!hit || Date.now() - hit.ts >= AVATAR_TTL_MS) void refreshAvatar(userId);
+  return hit?.url ?? '';
+}
+
+// Background-only avatar fetch — warms the cache, never on the critical path, never throws.
+async function refreshAvatar(userId: string): Promise<void> {
+  if (avatarRefreshing.has(userId)) return; // a refresh for this user is already in flight
+  avatarRefreshing.add(userId);
   try {
     const url = (await apiClient!.users.getUserById(userId))?.profilePictureUrl ?? '';
     avatarCache.set(userId, { url, ts: Date.now() });
-    return url;
   } catch (e) {
-    console.error('[avatar] getUserById failed, using fallback:', e);
-    return hit?.url ?? '';
+    console.error('[avatar] refresh failed (keeping stale):', e);
+  } finally {
+    avatarRefreshing.delete(userId);
   }
 }
 
 export interface TwitchHandlers {
-  onRoll: (twitchId: string, username: string, displayName: string, profileImage: string, count?: number) => Promise<void>;
+  onRoll: (twitchId: string, username: string, displayName: string, profileImage: string, count?: number, mode?: 'default' | 'count' | 'all') => Promise<void>;
   onLeaderboard?: () => void;
   onReset?: (username: string) => void;
   onInventory?: (twitchId: string) => void;
@@ -116,8 +131,8 @@ export async function setupTwitch(
       ? event.rewardId === rewardId
       : event.rewardTitle.toLowerCase().includes(wantTitle);
     if (!matches) return;
-    // Cached avatar (never throws) — the roll must never be gated/dropped by a Helix call.
-    const profileImage = await getAvatar(event.userId);
+    // Sync cached avatar — the roll must never be gated/dropped/reordered by a Helix call.
+    const profileImage = cachedAvatar(event.userId);
     onRoll(event.userId, event.userName, event.userDisplayName, profileImage)
       .catch((e) => console.error('[redeem] onRoll failed:', e));
   });
@@ -126,15 +141,23 @@ export async function setupTwitch(
   wsListener.onChannelChatMessage(broadcasterId, broadcasterId, async (event) => {
     const text = event.messageText.trim().toLowerCase();
 
-    // `!roll` = a single throw; `!roll N` / `!rollN` = N throws (a multi-throw turn). The count
+    // `!roll` = your daily dice (all of them) or one watch/welcome die · `!roll N` / `!rollN` = up to
+    // N dice ACROSS all buckets · `!roll all` (or `!roll max`) = every die in every bucket. The count
     // is clamped server-side (processTurn) and bounded by the dice the player actually holds.
-    const rollCmd = text.match(/^!roll\s*(\d*)$/);
-    if (rollCmd) {
-      const count = rollCmd[1] ? parseInt(rollCmd[1], 10) : 1;
-      // Cached avatar (never throws) — never let it gate or drop the roll (see redeem path).
-      const profileImage = await getAvatar(event.chatterId);
-      onRoll(event.chatterId, event.chatterName, event.chatterDisplayName, profileImage, count)
-        .catch((e) => console.error('[!roll] onRoll failed:', e));
+    const isAll = /^!roll\s*(all|max|everything)$/.test(text);
+    const rollCmd = isAll ? null : text.match(/^!roll\s*(\d*)$/);
+    if (isAll || rollCmd) {
+      // Sync cached avatar — never let it gate, drop, or reorder the roll (see redeem path).
+      const profileImage = cachedAvatar(event.chatterId);
+      if (isAll) {
+        onRoll(event.chatterId, event.chatterName, event.chatterDisplayName, profileImage, 0, 'all')
+          .catch((e) => console.error('[!roll all] onRoll failed:', e));
+      } else {
+        const hasNum = rollCmd![1] !== '';
+        const count = hasNum ? parseInt(rollCmd![1], 10) : 1;
+        onRoll(event.chatterId, event.chatterName, event.chatterDisplayName, profileImage, count, hasNum ? 'count' : 'default')
+          .catch((e) => console.error('[!roll] onRoll failed:', e));
+      }
     }
 
     if (text === '!leaderboard' && onLeaderboard) {
@@ -179,12 +202,12 @@ export async function setupTwitch(
     const skinPick = text.match(/^!skin\s*(\d+|off|none)$/);
     if (skinPick && onSetSkin) {
       const n = /^\d+$/.test(skinPick[1]) ? Number(skinPick[1]) : 0;
-      const profileImage = await getAvatar(event.chatterId);
+      const profileImage = cachedAvatar(event.chatterId);
       onSetSkin(event.chatterId, event.chatterName, event.chatterDisplayName, profileImage, n);
     } else if ((text === '!skins' || text === '!skin') && onSkins) {
       onSkins(event.chatterId);
     } else if (animalName && onSetSkinByName && skinNameSet.has(animalName[1])) {
-      const profileImage = await getAvatar(event.chatterId);
+      const profileImage = cachedAvatar(event.chatterId);
       onSetSkinByName(event.chatterId, event.chatterName, event.chatterDisplayName, profileImage, animalName[1]);
     }
 

@@ -95,6 +95,7 @@
   <button data-tab="board">🗺️ Board</button>
   <button data-tab="cards">🎴 Cards</button>
   <button data-tab="tunables">⚙️ Tunables</button>
+  <button data-tab="property">🏠 Property</button>
   <button data-tab="controls">🎮 Test controls</button>
 </nav>
 <main>
@@ -198,6 +199,114 @@
     </div>
   </section>
 
+  <!-- PROPERTY TEST (house/cafe leveling previews → fire to the OBS overlay) -->
+  <section class="tab" id="tab-property">
+    <div class="card">
+      <div class="row"><h2>🏠 Property test</h2><span class="hint">Fires the house/cafe overlay previews — watch the OBS overlay (<a href="/" target="_blank" style="color:var(--acc)">open ↗</a>). Buttons mutate real ownership so the board stays consistent.</span></div>
+      <div class="row" style="margin:10px 0"><label>Player name <input id="prop-user" value="TestViewer" style="margin-left:6px" /></label></div>
+
+      <h3 style="margin:14px 0 6px">Houses — build every level 🏠</h3>
+      <div id="house-build-levels" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px"></div>
+
+      <h3 style="margin:14px 0 6px">Houses — LEVEL-UP animation, every tier ⬆️ (morphs prev → this tier)</h3>
+      <div id="house-levelup-each" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px"></div>
+
+      <h3 style="margin:14px 0 6px">Houses — collect &amp; rent (incl. 🏡 block)</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn" onclick="propHit('house','collect',{level:3})">🎲 Collect own (Lv.3)</button>
+        <button class="btn" onclick="propHit('house','rent',{level:3})">💸 Rent (Lv.3)</button>
+        <button class="btn" onclick="propHit('house','rent',{level:3,protect:1})">🏡 Rent — 🏡 blocks a die-6</button>
+      </div>
+
+      <h3 style="margin:14px 0 6px">Houses — steal every level (thief inherits the level) 🥷</h3>
+      <div id="house-steal-levels" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px"></div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn bad" onclick="propHit('house','steal',{level:4,card:1})">🗝️ Steal — 🗝️ overrides 🏡</button>
+      </div>
+
+      <h3 style="margin:18px 0 6px">Cafes — build every level ☕</h3>
+      <div id="cafe-build-levels" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px"></div>
+
+      <h3 style="margin:14px 0 6px">Cafes — LEVEL-UP animation, every tier ⬆️ (via owner-visit; toll grows it too)</h3>
+      <div id="cafe-levelup-each" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px"></div>
+
+      <h3 style="margin:14px 0 6px">Cafes — own / toll / steal</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn" onclick="propHit('cafe','own',{level:3})">🎲 Own (Lv.3)</button>
+        <button class="btn" onclick="propHit('cafe','toll',{level:3})">☕ Toll pass-by (Lv.3)</button>
+        <button class="btn good" onclick="propHit('cafe','toll',{level:3,levelup:1})">⬆️ Toll → LEVEL UP</button>
+        <button class="btn bad" onclick="propHit('cafe','steal',{level:4})">🥷 Steal cafe (Lv.4)</button>
+        <button class="btn" onclick="propHit('cafe','protected',{level:3,protect:1})">🏡 Steal blocked (protect)</button>
+        <button class="btn bad" onclick="propHit('cafe','steal',{level:4,card:1,protect:1})">🗝️ Steal — 🗝️ overrides 🏡</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row"><h2>⚔️ Duel (HP fight)</h2><span class="hint">3-heart fight vs a rival. Watch the OBS overlay. Pure preview — no real coins move.</span></div>
+
+      <h3 style="margin:12px 0 6px">Profile pic vs Profile pic</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn good" onclick="duelHit({win:1})">🏆 You WIN</button>
+        <button class="btn good" onclick="duelHit({win:1,flawless:1})">✨ FLAWLESS win</button>
+        <button class="btn bad" onclick="duelHit({win:0})">💀 You LOSE</button>
+        <button class="btn" onclick="duelHit({})">🎲 Random</button>
+      </div>
+
+      <h3 style="margin:14px 0 6px">Profile pic vs Animal (rival = 🐱)</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn good" onclick="duelHit({win:1,oppskin:'cat'})">🏆 You WIN</button>
+        <button class="btn bad" onclick="duelHit({win:0,oppskin:'cat'})">💀 You LOSE</button>
+      </div>
+
+      <h3 style="margin:14px 0 6px">Animal vs Animal (🐰 you vs 🐱 rival)</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn good" onclick="duelHit({win:1,myskin:'bunny',oppskin:'cat'})">🏆 You WIN</button>
+        <button class="btn good" onclick="duelHit({win:1,flawless:1,myskin:'bunny',oppskin:'cat'})">✨ FLAWLESS</button>
+        <button class="btn bad" onclick="duelHit({win:0,myskin:'bunny',oppskin:'cat'})">💀 You LOSE</button>
+      </div>
+
+      <h3 style="margin:14px 0 6px">Special cases</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn" onclick="duelHit({win:0,protect:1,myskin:'bunny',oppskin:'cat'})">🛡️ Rival shield (+1 heart)</button>
+        <button class="btn" onclick="duelHit({win:1,broke:1})">💸 Win vs broke rival</button>
+      </div>
+
+      <h3 style="margin:14px 0 6px">Card activations</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn good" onclick="duelHit({win:1,activate:'test4'})">🏆 Win + 👑 ×3 gain card</button>
+        <button class="btn" onclick="duelHit({win:0,activate:'test2'})">💀 Lose + 🛡️ Loss Halved</button>
+        <button class="btn" onclick="duelHit({win:0,activate:'test3'})">💀 Lose + 🧱 Loss Blocked</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row"><h2>🏅 Lap levels</h2><span class="hint">Passes START at the chosen level → Lv pill + sparkle trail + level-up burst (+ milestone). Watch the overlay.</span></div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn good" onclick="testHit('/api/test/level',{laps:1})">⬆️ Lv 1→2 (Rookie)</button>
+        <button class="btn good" onclick="testHit('/api/test/level',{laps:4})">⬆️ Lv 5 (Traveler · trail)</button>
+        <button class="btn good" onclick="testHit('/api/test/level',{laps:6})">⬆️ Lv 7 (Veteran · trail+)</button>
+        <button class="btn good" onclick="testHit('/api/test/level',{laps:9})">⬆️ Lv 10 (Legend · trail++)</button>
+        <button class="btn" onclick="testHit('/api/test/level',{laps:3,milestone:1})">🏅 Milestone (Lv 4 + pack & dice)</button>
+        <button class="btn" onclick="testHit('/api/test/level',{laps:5,levelup:0})">Lv pill only (no level-up)</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="row"><h2>🥷 Tile bump (mug)</h2><span class="hint">Land on a tile where others rest → mug the richest (coins flow victim→robber, the crowd shows).</span></div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn bad" onclick="testHit('/api/test/bump',{victims:1,amount:30})">🥷 Mug 1 player</button>
+        <button class="btn bad" onclick="testHit('/api/test/bump',{victims:3,amount:40})">🥷 Mug (3 on the tile)</button>
+        <button class="btn bad" onclick="testHit('/api/test/bump',{victims:6,amount:50})">🥷 Mug (6 on the tile, +N)</button>
+        <button class="btn" onclick="testHit('/api/test/bump',{victims:2,amount:0})">😶 Bump broke player (0)</button>
+      </div>
+      <h3 style="margin:14px 0 6px">Residents on the tile — show the 3 richest (pics, or 🐾 little animals for skinned players)</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn" onclick="testHit('/api/test/bump',{victims:3,amount:40,skins:1})">🐾 Mug (3 animal residents)</button>
+        <button class="btn" onclick="testHit('/api/test/bump',{victims:6,amount:50,skins:1})">🐾 Mug (6 animal residents, +N)</button>
+      </div>
+    </div>
+  </section>
+
   <!-- TEST CONTROLS (existing test.html embedded) -->
   <section class="tab" id="tab-controls">
     <div class="card">
@@ -251,7 +360,41 @@ document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
   if (activeTab === 'board') loadBoard();
   if (activeTab === 'cards') loadCards();
   if (activeTab === 'tunables') loadTunables();
+  if (activeTab === 'property') buildPropButtons();
 });
+
+// ── Property test (house/cafe leveling previews) ──
+const HOUSE_LVL_NAMES = ['House','Big House','Mansion','Hotel','Grand Hotel'];
+const CAFE_LVL_NAMES  = ['Cafe','Coffee House','Bistro','Roastery','Grand Cafe'];
+function buildPropButtons() {
+  $('#house-build-levels').innerHTML = HOUSE_LVL_NAMES.map((n,i)=>`<button class="btn good" onclick="propHit('house','build',{level:${i+1}})">🏠 L${i+1} · ${n}</button>`).join('');
+  $('#house-steal-levels').innerHTML = HOUSE_LVL_NAMES.map((n,i)=>`<button class="btn bad" onclick="propHit('house','steal',{level:${i+1}})">🥷 L${i+1} · ${n}</button>`).join('');
+  $('#cafe-build-levels').innerHTML  = CAFE_LVL_NAMES.map((n,i)=>`<button class="btn good" onclick="propHit('cafe','build',{level:${i+1}})">☕ L${i+1} · ${n}</button>`).join('');
+  // One button per tier transition (L1→L2 … L4→L5). level=N + levelup=1 morphs prev→N.
+  const upBtns = (kind, action, names) => names.slice(1).map((n,i)=>{
+    const lv = i + 2; return `<button class="btn good" onclick="propHit('${kind}','${action}',{level:${lv},levelup:1})">⬆️ L${lv-1}→L${lv} · ${n}</button>`;
+  }).join('');
+  $('#house-levelup-each').innerHTML = upBtns('house','collect',HOUSE_LVL_NAMES);
+  $('#cafe-levelup-each').innerHTML  = upBtns('cafe','own',CAFE_LVL_NAMES);
+}
+async function propHit(kind, action, params) {
+  const user = ($('#prop-user').value || 'TestViewer').trim() || 'TestViewer';
+  const q = new URLSearchParams(Object.assign({ username: user, action }, params || {}));
+  try { await api('GET', `/api/test/${kind}?` + q.toString()); toast(`${kind} · ${action}${params&&params.level?' · Lv.'+params.level:''}${params&&params.levelup?' ⬆️':''}`, 'ok'); }
+  catch (e) { toast('Failed: ' + e.message, 'err'); }
+}
+async function duelHit(params) {
+  const user = ($('#prop-user').value || 'TestViewer').trim() || 'TestViewer';
+  const q = new URLSearchParams(Object.assign({ username: user }, params || {}));
+  try { await api('GET', '/api/test/duel?' + q.toString()); toast(`duel · ${params&&params.win==1?'WIN':params&&params.win==0?'LOSE':'random'}${params&&params.flawless?' ✨':''}`, 'ok'); }
+  catch (e) { toast('Failed: ' + e.message, 'err'); }
+}
+async function testHit(url, params) {
+  const user = ($('#prop-user').value || 'TestViewer').trim() || 'TestViewer';
+  const q = new URLSearchParams(Object.assign({ username: user }, params || {}));
+  try { await api('GET', url + '?' + q.toString()); toast('ok · ' + url.split('/').pop() + ' ' + JSON.stringify(params || {}), 'ok'); }
+  catch (e) { toast('Failed: ' + e.message, 'err'); }
+}
 
 // ── Players ──
 let playersSort = { key: 'rank', dir: 1 };

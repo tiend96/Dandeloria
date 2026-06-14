@@ -21,37 +21,92 @@ function _himg(owner) {
 }
 
 // ── House component ───────────────────────────────────────────────────────────
-// Just the building (roof/windows/door/chimney) — ownership is a separate badge on
-// the tile. Self-contained, scaled via transform on `.house.mini`. Returns the root
-// plus handles to each part so the build/crumble animations can move them.
-function buildHouseEl(opts = {}) {
-  const root = document.createElement('div');
-  root.className = 'house' + (opts.mini ? ' mini' : '');
+// A house is composed of BLOCKS (each = a gable roof on a walls box with floors of windows).
+// Tiers change the SHAPE, not just the height — cottage → wide cottage → two-storey → two-storey
+// + a lower side WING → grand two-storey + wing + a front PORCH. Each block's roof colour + wall
+// material come from the per-tier `.house.lvl-N` CSS. Self-contained, scaled via `.house.mini`.
+// Returns the root + arrays of bodies/roofs/windows/chimneys (+ the door) so the build/crumble
+// animations drop & fly every piece. Ownership is a separate deed badge on the tile.
+const HOUSE_MAX_LEVEL = 5; // matches PROPERTY_MAX_LEVEL
 
-  const chimney = document.createElement('div');
-  chimney.className = 'house-chimney';
+// One building block: a gable roof on a walls box with `floors` rows of windows (the ground
+// floor optionally holds the door, with the centre window left out for it).
+function _houseBlock(spec) {
+  const { width, floors, door: hasDoor, cls } = spec;
+  const block = document.createElement('div');
+  block.className = 'house-block' + (cls ? ' ' + cls : '');
 
   const roof = document.createElement('div');
   roof.className = 'house-roof';
+  roof.style.setProperty('--rw', (width + 34) + 'px'); // roof overhangs the walls
 
   const body = document.createElement('div');
   body.className = 'house-body';
-  const win1 = document.createElement('div'); win1.className = 'house-window';
-  const win2 = document.createElement('div'); win2.className = 'house-window';
-  const door = document.createElement('div'); door.className = 'house-door';
-  body.append(win1, door, win2);
+  body.style.width = width + 'px';
+  body.style.height = (floors * 60 + 26) + 'px';
 
-  root.append(chimney, roof, body);
-  return { root, chimney, roof, body, door, windows: [win1, win2] };
+  const windows = [];
+  const cols = width >= 172 ? 3 : 2;
+  for (let f = 0; f < floors; f++) {
+    const top = 16 + f * 58;
+    for (let i = 0; i < cols; i++) {
+      const isGround = f === floors - 1;
+      const isCentre = (cols % 2 === 1) && i === (cols - 1) / 2;
+      if (hasDoor && isGround && isCentre) continue; // leave room for the door
+      const w = document.createElement('div'); w.className = 'house-window';
+      w.style.top = top + 'px';
+      w.style.left = (((i + 0.5) / cols) * width - 19) + 'px';
+      body.append(w); windows.push(w);
+    }
+  }
+  let door = null;
+  if (hasDoor) { door = document.createElement('div'); door.className = 'house-door'; body.append(door); }
+
+  block.append(roof, body);
+  return { block, roof, body, windows, door };
 }
 
-// The ownership "deed" badge that sits ON the tile (small avatar + name).
+function buildHouseEl(opts = {}) {
+  const level = Math.max(1, Math.min(HOUSE_MAX_LEVEL, opts.level || 1));
+  const root = document.createElement('div');
+  root.className = 'house lvl-' + level + (opts.mini ? ' mini' : '');
+
+  // Per-tier composition (wing first → sits to the LEFT of the main block).
+  const comp =
+    level === 1 ? [{ width: 150, floors: 1, door: true, main: true }] :
+    level === 2 ? [{ width: 214, floors: 1, door: true, main: true }] :
+    level === 3 ? [{ width: 178, floors: 2, door: true, main: true }] :
+    level === 4 ? [{ width: 96, floors: 1, cls: 'wing' }, { width: 168, floors: 2, door: true, main: true }] :
+                  [{ width: 104, floors: 1, cls: 'wing' }, { width: 178, floors: 2, door: true, main: true, porch: true }];
+
+  const bodies = [], roofs = [], windows = [], chimneys = [], blocks = [];
+  let door = null, mainBlock = null;
+  for (const spec of comp) {
+    const made = _houseBlock(spec);
+    if (spec.main) made.block.classList.add('main');
+    blocks.push(made.block); bodies.push(made.body); roofs.push(made.roof); windows.push(...made.windows);
+    if (made.door) door = made.door;
+    if (spec.main) mainBlock = made;
+    if (spec.porch) { const porch = document.createElement('div'); porch.className = 'house-porch'; made.body.append(porch); }
+  }
+
+  // Chimney(s) on the main block (a second one for the Grand Hotel).
+  const chim = document.createElement('div'); chim.className = 'house-chimney';
+  mainBlock.block.append(chim); chimneys.push(chim);
+  if (level >= 5) { const c2 = document.createElement('div'); c2.className = 'house-chimney chim2'; mainBlock.block.append(c2); chimneys.push(c2); }
+
+  root.append(...blocks);
+  return { root, bodies, roofs, windows, chimneys, door, blocks };
+}
+
+// The ownership "deed" badge that sits ON the tile (small avatar + name + a level pill).
 function _ownerBadgeEl(owner) {
   const el = document.createElement('div');
   el.className = 'tile-owner';
+  const lvl = (owner && owner.level > 1) ? `<span class="tile-owner-lvl">Lv.${owner.level}</span>` : '';
   el.innerHTML =
     `<img class="tile-owner-avatar" src="${_himg(owner)}" onerror="this.src='assets/avatar-fallback.svg'" />` +
-    `<span class="tile-owner-name">${_hesc(owner ? owner.displayName : '')}</span>`;
+    `<span class="tile-owner-name">${_hesc(owner ? owner.displayName : '')}</span>` + lvl;
   return el;
 }
 
@@ -74,7 +129,7 @@ function renderStripHouse(wrap, tileEl, tileId) {
   if (owner) {
     const hw = document.createElement('div');
     hw.className = 'strip-house-wrap';
-    hw.appendChild(buildHouseEl({ mini: true }).root);
+    hw.appendChild(buildHouseEl({ mini: true, level: owner.level }).root); // building at its level
     wrap.insertBefore(hw, wrap.firstChild); // house behind the tile
     wrap.appendChild(_ownerBadgeEl(owner)); // deed badge in front of the tile
   } else {
@@ -82,15 +137,15 @@ function renderStripHouse(wrap, tileEl, tileId) {
   }
 }
 
-// Replace whatever house/plot/badge sits on a tile with a fresh (hidden) house.
-function _placeStripHouse(tileEl) {
+// Replace whatever house/plot/badge sits on a tile with a fresh (hidden) house at `level`.
+function _placeStripHouse(tileEl, level) {
   const wrap = tileEl.parentElement;
   wrap.querySelector('.strip-house-wrap')?.remove();
   wrap.querySelector('.tile-owner')?.remove();
   wrap.querySelector('.tile-plot')?.remove();
   const hw = document.createElement('div');
   hw.className = 'strip-house-wrap';
-  const parts = buildHouseEl({ mini: true });
+  const parts = buildHouseEl({ mini: true, level });
   hw.appendChild(parts.root);
   wrap.insertBefore(hw, wrap.firstChild);
   return parts;
@@ -98,10 +153,10 @@ function _placeStripHouse(tileEl) {
 
 function houseMessage(h) {
   switch (h && h.action) {
-    case 'build':   return `🏠 ${(h.owner && h.owner.displayName) || ''} built a house!`;
-    case 'collect': return (h.dice > 1) ? `🏠 Your house — Dice ×${h.dice}!` : `🏠 Your house — free die!`;
+    case 'build':   return `🏠 ${(h.owner && h.owner.displayName) || ''} built a ${h.levelName || 'house'}!`;
+    case 'collect': return (h.dice > 1) ? `🏠 Your ${h.levelName || 'house'} — Dice ×${h.dice}!` : `🏠 Your house — free die!`;
     case 'rent':    return h.amount > 0 ? `💸 Paid 💰${h.amount} rent to ${h.owner.displayName}!` : `🏠 No coins for rent!`;
-    case 'steal':   return `🏠 ${h.owner.displayName} stole the house!`;
+    case 'steal':   return `🏠 ${h.owner.displayName} took the ${h.levelName || 'house'}!`;
   }
   return '🏠 House!';
 }
@@ -131,6 +186,30 @@ function playHouseChime() {
     g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
     o.connect(g); g.connect(m); o.start(t); o.stop(t + 0.27);
   });
+}
+
+// A bright ASCENDING "upgrade" flourish (NOT the demolish sound) — a rising arpeggio capped
+// with a sparkle shimmer. Played when a property levels up.
+function playPropUpgrade() {
+  const ctx = getCtx(); const m = masterGain(ctx);
+  const notes = [523, 659, 784, 1047, 1319]; // C5 E5 G5 C6 E6 — major, rising
+  notes.forEach((f, i) => {
+    const t = ctx.currentTime + i * 0.085;
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'triangle'; o.frequency.setValueAtTime(f, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.16, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+    o.connect(g); g.connect(m); o.start(t); o.stop(t + 0.36);
+  });
+  const base = ctx.currentTime + notes.length * 0.085;
+  for (let i = 0; i < 4; i++) { // shimmer tail
+    const t = base + i * 0.05;
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(1568 + i * 280, t);
+    g.gain.setValueAtTime(0.07, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    o.connect(g); g.connect(m); o.start(t); o.stop(t + 0.24);
+  }
 }
 
 function playHouseCrumble() {
@@ -175,6 +254,23 @@ function _puff(x, y, n = 8) {
     host.appendChild(p);
   }
   setTimeout(() => host.remove(), 950);
+}
+// A billowing construction smoke cloud — bigger, slower, lingering grey puffs that rise and
+// envelop the property during an upgrade (covers the swap to the bigger building).
+function _propSmoke(x, y, n = 16) {
+  const host = _fxHost(x, y, 57);
+  for (let i = 0; i < n; i++) {
+    const p = document.createElement('div');
+    p.className = 'prop-smoke';
+    const ang = Math.random() * Math.PI * 2;
+    const spread = 8 + Math.random() * 56;
+    p.style.setProperty('--dx', (Math.cos(ang) * spread) + 'px');
+    p.style.setProperty('--dy', (-26 - Math.random() * 120) + 'px'); // billow upward
+    p.style.setProperty('--sz', (34 + Math.random() * 48) + 'px');
+    p.style.animationDelay = (Math.random() * 0.3) + 's';
+    host.appendChild(p);
+  }
+  setTimeout(() => host.remove(), 2400);
 }
 function _coinsAt(x, y, n = 12) {
   const host = _fxHost(x, y);
@@ -238,28 +334,54 @@ function _pop(el) {
     { duration: 260, easing: 'cubic-bezier(.3,1.4,.5,1)' });
 }
 
-// Assemble a house behind the tile (blocks fall in + thud), then plant the owner
-// "deed" badge ON the tile as the final beat — so the badge never flashes in before
-// the house is built. Resolves when done.
-async function _buildOnStrip(tileEl, owner) {
+// A floating "⬆️ UPGRADING → Lv.N Name" banner that rises off the property during the upgrade.
+// z 125 → IN FRONT of the building, the character token (z10) and the stat badges (z110).
+function _levelUpLabel(x, y, level, name, emoji) {
+  const host = _fxHost(x, y - 52, 125);
+  const el = document.createElement('div');
+  el.className = 'prop-levelup';
+  el.innerHTML = `<span class="pl-up">⬆️ UPGRADING…</span><span class="pl-tier">${emoji} Lv.${level} · ${_hesc(name || '')}</span>`;
+  host.appendChild(el);
+  el.animate([
+    { opacity: 0, transform: 'translate(-50%, 14px) scale(0.7)' },
+    { opacity: 1, transform: 'translate(-50%, -4px) scale(1.05)', offset: 0.16 },
+    { opacity: 1, transform: 'translate(-50%, -18px) scale(1)',   offset: 0.84 },
+    { opacity: 0, transform: 'translate(-50%, -40px) scale(1)' },
+  ], { duration: 2600, easing: 'ease-out', fill: 'forwards' });
+  setTimeout(() => host.remove(), 2650);
+}
+
+// Assemble a house behind the tile (blocks fall in + thud), then plant the owner "deed" badge
+// ON the tile as the final beat — so the badge never flashes in before the house is built.
+// `level` picks the tier (more floors → more windows drop in). Resolves when done.
+async function _buildOnStrip(tileEl, owner, level) {
   const c = _tileTop(tileEl);
-  const parts = _placeStripHouse(tileEl);
-  [parts.body, parts.roof, parts.chimney, parts.door, ...parts.windows].forEach((p) => { p.style.opacity = '0'; });
+  const parts = _placeStripHouse(tileEl, level || (owner && owner.level) || 1);
+  const porch = parts.root.querySelector('.house-porch');
+  [...parts.bodies, ...parts.roofs, ...parts.chimneys, parts.door, porch, ...parts.windows]
+    .filter(Boolean).forEach((p) => { p.style.opacity = '0'; });
 
   playHouseThud(); _puff(c.x, c.y, 9);
-  await _dropPart(parts.body, -220, 440);
+  // Each block's WALLS drop in (main + any wing), lightly staggered.
+  for (let i = 0; i < parts.bodies.length; i++) {
+    await _dropPart(parts.bodies[i], -220, 420);
+    if (i < parts.bodies.length - 1) { playHouseThud(); await _hsleep(90); }
+  }
   parts.windows.forEach((w) => { w.style.opacity = '1'; _pop(w); });
-  parts.door.style.opacity = '1';
-  parts.door.animate([
-    { transform: 'translateX(-50%) scaleY(0)', transformOrigin: 'bottom' },
-    { transform: 'translateX(-50%) scaleY(1)', transformOrigin: 'bottom' },
-  ], { duration: 280, easing: 'cubic-bezier(.3,1.3,.5,1)' });
+  if (parts.door) {
+    parts.door.style.opacity = '1';
+    parts.door.animate([
+      { transform: 'translateX(-50%) scaleY(0)', transformOrigin: 'bottom' },
+      { transform: 'translateX(-50%) scaleY(1)', transformOrigin: 'bottom' },
+    ], { duration: 280, easing: 'cubic-bezier(.3,1.3,.5,1)' });
+  }
+  if (porch) { porch.style.opacity = '1'; _pop(porch); }
   playHouseThud();
   await _hsleep(220);
   playHouseThud(); _puff(c.x, c.y - 20, 10);
-  await _dropPart(parts.roof, -200, 400);
-  parts.chimney.style.opacity = '1';
-  await _dropPart(parts.chimney, -120, 300);
+  // Each block's ROOF drops on, then the chimney(s).
+  for (const r of parts.roofs) await _dropPart(r, -200, 380);
+  for (const ch of parts.chimneys) { ch.style.opacity = '1'; await _dropPart(ch, -120, 280); }
   // Final beat: the owner deed badge pops onto the tile.
   playHouseChime();
   const badge = _ownerBadgeEl(owner);
@@ -272,6 +394,37 @@ async function _buildOnStrip(tileEl, owner) {
   _sparkleAt(c.x, c.y, '#ffe08a', 16);
   if (typeof playLapComplete === 'function') playLapComplete();
   await _hsleep(380);
+}
+
+// LEVEL-UP = the property is built-upon, not demolished: a construction SMOKE CLOUD billows up
+// and envelops it, the old building fades away under the smoke, and as the smoke clears the
+// BIGGER tier assembles with the same falling-blocks build animation. An "⬆️ UPGRADING" banner
+// floats over it and an upbeat upgrade chime plays (NO demolish SFX). Shared by house + cafe
+// (opts.cafe). If nothing is on the tile (fresh overlay/test), it places the previous tier first.
+async function _levelUpProperty(tileEl, owner, newLevel, levelName, opts = {}) {
+  const c = _tileTop(tileEl);
+  const sel = opts.cafe ? '.strip-cafe-wrap .cafe' : '.strip-house-wrap .house';
+  if (!tileEl.parentElement?.querySelector(sel)) {
+    if (opts.cafe) _placeStripCafe(tileEl, Math.max(1, newLevel - 1));
+    else _placeStripHouse(tileEl, Math.max(1, newLevel - 1));
+    if (!tileEl.parentElement.querySelector('.tile-owner') && owner) {
+      const badge = opts.cafe && typeof _cafeBadge === 'function' ? _cafeBadge(owner) : _ownerBadgeEl(owner);
+      if (badge) tileEl.parentElement.appendChild(badge);
+    }
+  }
+  if (owner) owner.level = newLevel;                                  // rebuilt deed shows the new pill
+  playPropUpgrade();                                                  // upbeat chime, not the crumble SFX
+  _levelUpLabel(c.x, c.y, newLevel, levelName, opts.emoji || '🏠');   // "⬆️ UPGRADING → Lv.N"
+  _propSmoke(c.x, c.y - 30);                                          // construction smoke envelops it
+  // Fade the old building out UNDER the smoke (its deed badge too), then rebuild bigger as the
+  // smoke clears — the normal falling-blocks build, no violent crumble.
+  const oldEl = tileEl.parentElement?.querySelector(sel);
+  if (oldEl) oldEl.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 380, easing: 'ease-in', fill: 'forwards' });
+  const oldBadge = tileEl.parentElement?.querySelector('.tile-owner');
+  if (oldBadge) oldBadge.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 380, easing: 'ease-in', fill: 'forwards' });
+  await _hsleep(440);
+  if (opts.cafe) await _buildCafeOnStrip(tileEl, owner, newLevel);
+  else           await _buildOnStrip(tileEl, owner, newLevel);
 }
 
 // Crumble the existing house behind the tile (parts fly apart + fall) + its deed badge.
@@ -330,12 +483,23 @@ async function _rollHouseDie(die) {
 async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onPay, newDice) {
   if (!house || !tileEl) return;
   const c = _tileTop(tileEl);
+  const lvl = house.level || 1;
+  // Level shown BEFORE this event (a use bumps it by one → morph from prev to lvl).
+  const prevLvl = house.leveledUp ? Math.max(1, lvl - 1) : lvl;
+  // Make sure the owner's building is on the tile for collect/rent (fresh overlay / test).
+  function ensureBuilding(owner) {
+    if (tileEl.parentElement?.querySelector('.strip-house-wrap .house')) return;
+    HOUSES[house.tileId] = Object.assign({ level: prevLvl }, owner);
+    _placeStripHouse(tileEl, prevLvl);
+    if (!tileEl.parentElement.querySelector('.tile-owner') && owner) tileEl.parentElement.appendChild(_ownerBadgeEl(HOUSES[house.tileId]));
+  }
   switch (house.action) {
     case 'build':
-      HOUSES[house.tileId] = house.owner;
-      await _buildOnStrip(tileEl, house.owner);
+      HOUSES[house.tileId] = Object.assign({ level: lvl }, house.owner);
+      await _buildOnStrip(tileEl, HOUSES[house.tileId], lvl);
       break;
     case 'collect': {
+      ensureBuilding(house.owner);
       // Owner landing on their own house gets a FREE DIE (not coins) — same drop as Die +1.
       const houseEl = tileEl.parentElement?.querySelector('.strip-house-wrap .house');
       if (houseEl) houseEl.animate(
@@ -344,9 +508,12 @@ async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onP
       _sparkleAt(c.x, c.y, '#ffe08a', 14);
       if (typeof grantPropertyDie === 'function') grantPropertyDie(house.dice || 1, newDice);
       await _hsleep(1300);
+      if (house.leveledUp) await _levelUpProperty(tileEl, HOUSES[house.tileId], lvl, house.levelName, { emoji: '🏠' });
+      if (HOUSES[house.tileId]) HOUSES[house.tileId].level = lvl;
       break;
     }
     case 'rent': {
+      ensureBuilding(house.owner);
       // Visitor rolls the house die (1–5) → pays rent. Reveal only after it lands.
       await _rollHouseDie(typeof house.die === 'number' ? house.die : 3);
       // Skip the "Paid 💰X rent" text when a card activation will show the amount itself.
@@ -361,6 +528,9 @@ async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onP
       // The card activates RIGHT as the coins leave (concurrent), not after the hold.
       if (typeof onPay === 'function') onPay();
       await _hsleep(1500);
+      // The rent grew the OWNER's house → upgrade it now.
+      if (house.leveledUp) await _levelUpProperty(tileEl, HOUSES[house.tileId], lvl, house.levelName, { emoji: '🏠' });
+      if (HOUSES[house.tileId]) HOUSES[house.tileId].level = lvl;
       break;
     }
     case 'steal': {
@@ -369,8 +539,9 @@ async function animateHouseOnStrip(house, tileEl, displayName, suppressText, onP
       if (typeof showEffectResult === 'function') showEffectResult({ type: 'house', message: houseMessage(house) });
       if (typeof animalCheer === 'function') animalCheer(); // celebrate AS the old house crumbles
       await _crumbleOnStrip(tileEl);
-      HOUSES[house.tileId] = house.owner;
-      await _buildOnStrip(tileEl, house.owner);
+      // Thief INHERITS the level (the building rebuilds at its current tier).
+      HOUSES[house.tileId] = Object.assign({ level: lvl }, house.owner);
+      await _buildOnStrip(tileEl, HOUSES[house.tileId], lvl);
       _sparkleAt(c.x, c.y, '#ff8f8f', 18);
       break;
     }

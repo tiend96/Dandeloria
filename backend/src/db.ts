@@ -54,6 +54,15 @@ db.exec(`
     PRIMARY KEY (twitch_id, card_id)
   );
 
+  -- The PERMANENT collection (every card ever pulled). The usable inventory above
+  -- (viewer_cards) wipes on the weekly season reset + decrements on use; this set never
+  -- does — it backs the !collection book + % completion. Membership only (no count).
+  CREATE TABLE IF NOT EXISTS viewer_collection (
+    twitch_id  TEXT NOT NULL,
+    card_id    TEXT NOT NULL,
+    PRIMARY KEY (twitch_id, card_id)
+  );
+
   CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -64,6 +73,8 @@ db.exec(`
     owner_id     TEXT NOT NULL,
     owner_name   TEXT NOT NULL,
     owner_image  TEXT,
+    level        INTEGER NOT NULL DEFAULT 1,
+    progress     INTEGER NOT NULL DEFAULT 0,
     built_at     TEXT DEFAULT (datetime('now'))
   );
 
@@ -72,6 +83,8 @@ db.exec(`
     owner_id     TEXT NOT NULL,
     owner_name   TEXT NOT NULL,
     owner_image  TEXT,
+    level        INTEGER NOT NULL DEFAULT 1,
+    progress     INTEGER NOT NULL DEFAULT 0,
     built_at     TEXT DEFAULT (datetime('now'))
   );
 
@@ -131,6 +144,25 @@ if (!viewerCols.has('last_watch_poll_at')) {
 // Chosen character skin (a Fat Animal key like 'bunny'). NULL = no animal → profile pic only.
 if (!viewerCols.has('skin')) {
   db.exec(`ALTER TABLE viewers ADD COLUMN skin TEXT`);
+}
+
+// Property leveling: houses/cafes upgrade by USE (rent/toll collected + the owner visiting).
+// `level` (1..PROPERTY_MAX_LEVEL) raises the rent/toll; `progress` is the count toward the
+// next level (resets to 0 on level-up AND on a steal — a steal inherits the level, not the
+// partial bar). Added to pre-existing house/cafe tables here (CREATE TABLE doesn't migrate).
+for (const tbl of ['houses', 'cafes'] as const) {
+  const cols = new Set(
+    (db.prepare(`PRAGMA table_info(${tbl})`).all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!cols.has('level'))    db.exec(`ALTER TABLE ${tbl} ADD COLUMN level INTEGER NOT NULL DEFAULT 1`);
+  if (!cols.has('progress')) db.exec(`ALTER TABLE ${tbl} ADD COLUMN progress INTEGER NOT NULL DEFAULT 0`);
+}
+
+// One-time backfill: seed the permanent collection from whatever cards players currently hold,
+// so existing DBs don't lose their collection book the first time the weekly reset wipes the
+// inventory. Only runs while the collection is still empty (recordCardPull populates it after).
+if ((db.prepare(`SELECT COUNT(*) AS n FROM viewer_collection`).get() as { n: number }).n === 0) {
+  db.exec(`INSERT OR IGNORE INTO viewer_collection (twitch_id, card_id) SELECT twitch_id, card_id FROM viewer_cards`);
 }
 
 export interface Viewer {
@@ -197,7 +229,7 @@ const stmts = {
   // first-timer welcome (`welcomed = 0`) so EVERY player — old ones too — gets the welcome again on
   // their FIRST roll of the new week: the 7-die welcome bag + a welcome pack + parked on START with
   // the starting balance. Combined with the +DAILY_DICE startup grant → 3 daily + 7 welcome, watch 0.
-  resetSeason: db.prepare(`UPDATE viewers SET weekly_coins = 0, coins = 0, daily_dice = 0, watch_dice = 0, welcome_dice = 0, welcomed = 0`),
+  resetSeason: db.prepare(`UPDATE viewers SET weekly_coins = 0, coins = 0, daily_dice = 0, watch_dice = 0, welcome_dice = 0, welcomed = 0, laps = 0`),
 
   addWatchMinutes: db.prepare(`
     UPDATE viewers SET watch_minutes = watch_minutes + @minutes WHERE twitch_id = @twitch_id
@@ -319,7 +351,18 @@ export function resetDiceByUsername(username: string): boolean {
 }
 
 export function resetSeason(): void {
-  stmts.resetSeason.run();
+  // Monday-10am season wipe. stmts.resetSeason zeros every viewer's weekly + all-time coins
+  // and all three dice buckets and re-arms the welcome. A fresh season ALSO puts every
+  // property back on the market (houses + cafes demolished) and wipes the usable card
+  // INVENTORY (viewer_cards) so cards are earned anew each week — but the permanent
+  // COLLECTION (viewer_collection, the !collection book / % completion) is left intact.
+  // Wrapped in one transaction so a crash mid-reset can't leave a half-wiped season behind.
+  db.transaction(() => {
+    stmts.resetSeason.run();
+    db.prepare(`DELETE FROM viewer_cards`).run(); // usable inventory → wiped (collection kept)
+    clearAllHouses();
+    clearAllCafes();
+  })();
   resetJackpotPot(); // fresh season → fresh pot
 }
 
@@ -355,6 +398,14 @@ export function adjustCoins(twitchId: string, delta: number): void {
 
 export function getAllViewers(): Viewer[] {
   return stmts.getAllViewers.all() as Viewer[];
+}
+
+/** Other players currently RESTING on a board position (their persisted position), richest first.
+ *  Excludes the given player. Used by the tile-bump (pickpocket) on landing. */
+export function getViewersAtPosition(position: number, excludeId: string): Viewer[] {
+  return db.prepare(
+    `SELECT * FROM viewers WHERE position = @pos AND twitch_id != @id ORDER BY coins DESC, weekly_coins DESC`
+  ).all({ pos: position, id: excludeId }) as Viewer[];
 }
 
 /** Wrap any out-of-range player positions into the new board size (after the board is resized
@@ -404,15 +455,28 @@ const cardStmts = {
   allForViewer: db.prepare(`SELECT card_id, count FROM viewer_cards WHERE twitch_id = ?`),
   decrement: db.prepare(`UPDATE viewer_cards SET count = count - 1 WHERE twitch_id = ? AND card_id = ? AND count > 0`),
   deleteEmpty: db.prepare(`DELETE FROM viewer_cards WHERE twitch_id = ? AND card_id = ? AND count <= 0`),
+  recordOwned: db.prepare(`INSERT OR IGNORE INTO viewer_collection (twitch_id, card_id) VALUES (?, ?)`),
+  collectionForViewer: db.prepare(`SELECT card_id FROM viewer_collection WHERE twitch_id = ?`),
 };
 
-/** Record a pulled card; returns the new total count and whether it was a first-time obtain. */
+/** Record a pulled card. Adds to the usable inventory AND the permanent collection (the latter
+ *  is never wiped by the weekly reset). Returns the new inventory count + first-time-obtain flag. */
 export function recordCardPull(twitchId: string, cardId: string): { count: number; isNew: boolean } {
   const existing = cardStmts.getCount.get(twitchId, cardId) as { count: number } | undefined;
   const isNew = !existing;
   cardStmts.upsert.run(twitchId, cardId);
+  cardStmts.recordOwned.run(twitchId, cardId); // permanent collection (ever-owned)
   const after = cardStmts.getCount.get(twitchId, cardId) as { count: number };
   return { count: after.count, isNew };
+}
+
+/** card_id → 1 for every card the viewer has EVER owned (the permanent collection set). Drives
+ *  the !collection book + % completion, independent of the weekly-wiped usable inventory. */
+export function getViewerCollection(twitchId: string): Record<string, number> {
+  const rows = cardStmts.collectionForViewer.all(twitchId) as { card_id: string }[];
+  const map: Record<string, number> = {};
+  for (const r of rows) map[r.card_id] = 1;
+  return map;
 }
 
 /** Consume ONE copy of a card when its effect activates (one-time use). Returns true if a
@@ -440,20 +504,36 @@ export interface House {
   owner_id: string;
   owner_name: string;
   owner_image: string | null;
+  level: number;
+  progress: number;
   built_at: string;
 }
+
+/** Result of crediting a property "use" — the new level/progress and whether it just leveled up. */
+export interface PropertyUse { level: number; progress: number; leveledUp: boolean }
 
 const houseStmts = {
   get: db.prepare(`SELECT * FROM houses WHERE tile_id = ?`),
   all: db.prepare(`SELECT * FROM houses`),
-  set: db.prepare(`
-    INSERT INTO houses (tile_id, owner_id, owner_name, owner_image)
-    VALUES (@tile_id, @owner_id, @owner_name, @owner_image)
+  // Build (or re-build) a level-1 house. Owner-landing/rent grow it later via addHouseUse.
+  build: db.prepare(`
+    INSERT INTO houses (tile_id, owner_id, owner_name, owner_image, level, progress)
+    VALUES (@tile_id, @owner_id, @owner_name, @owner_image, 1, 0)
     ON CONFLICT(tile_id) DO UPDATE SET
-      owner_id    = excluded.owner_id,
-      owner_name  = excluded.owner_name,
-      owner_image = excluded.owner_image,
-      built_at    = datetime('now')
+      owner_id = excluded.owner_id, owner_name = excluded.owner_name, owner_image = excluded.owner_image,
+      level = 1, progress = 0, built_at = datetime('now')
+  `),
+  // Transfer to a new owner KEEPING the level (a steal inherits the building) but resetting
+  // the in-level progress — the thief must earn the next level themselves.
+  steal: db.prepare(`
+    UPDATE houses SET owner_id = @owner_id, owner_name = @owner_name, owner_image = @owner_image,
+      progress = 0, built_at = datetime('now') WHERE tile_id = @tile_id
+  `),
+  setLevel: db.prepare(`UPDATE houses SET level = @level, progress = @progress WHERE tile_id = @tile_id`),
+  // Full insert preserving level/progress — only for the board-edit remap.
+  insertFull: db.prepare(`
+    INSERT INTO houses (tile_id, owner_id, owner_name, owner_image, level, progress)
+    VALUES (@tile_id, @owner_id, @owner_name, @owner_image, @level, @progress)
   `),
 };
 
@@ -465,9 +545,32 @@ export function getAllHouses(): House[] {
   return houseStmts.all.all() as House[];
 }
 
-/** Build or transfer a house on a tile to a new owner. */
-export function setHouseOwner(tileId: number, ownerId: string, ownerName: string, ownerImage: string | null): void {
-  houseStmts.set.run({ tile_id: tileId, owner_id: ownerId, owner_name: ownerName, owner_image: ownerImage });
+/** First visitor BUILDS a fresh level-1 house. */
+export function buildHouse(tileId: number, ownerId: string, ownerName: string, ownerImage: string | null): void {
+  houseStmts.build.run({ tile_id: tileId, owner_id: ownerId, owner_name: ownerName, owner_image: ownerImage });
+}
+
+/** A visitor SEIZES the house: new owner, level kept, progress reset (a steal is not a "use"). */
+export function stealHouse(tileId: number, ownerId: string, ownerName: string, ownerImage: string | null): void {
+  houseStmts.steal.run({ tile_id: tileId, owner_id: ownerId, owner_name: ownerName, owner_image: ownerImage });
+}
+
+/** Credit one "use" (rent paid in, or the owner visiting). Levels up at usesPerLevel, capped. */
+export function addHouseUse(tileId: number, usesPerLevel: number, maxLevel: number): PropertyUse | null {
+  const h = getHouse(tileId);
+  if (!h) return null;
+  if (h.level >= maxLevel) return { level: h.level, progress: h.progress, leveledUp: false };
+  let level = h.level;
+  let progress = h.progress + 1;
+  let leveledUp = false;
+  if (progress >= Math.max(1, usesPerLevel)) { level += 1; progress = 0; leveledUp = true; }
+  houseStmts.setLevel.run({ tile_id: tileId, level, progress });
+  return { level, progress, leveledUp };
+}
+
+/** Force a house's level/progress (test/admin only). */
+export function setHouseLevel(tileId: number, level: number, progress = 0): void {
+  houseStmts.setLevel.run({ tile_id: tileId, level, progress });
 }
 
 export function clearAllHouses(): void {
@@ -481,20 +584,29 @@ export interface Cafe {
   owner_id: string;
   owner_name: string;
   owner_image: string | null;
+  level: number;
+  progress: number;
   built_at: string;
 }
 
 const cafeStmts = {
   get: db.prepare(`SELECT * FROM cafes WHERE tile_id = ?`),
   all: db.prepare(`SELECT * FROM cafes`),
-  set: db.prepare(`
-    INSERT INTO cafes (tile_id, owner_id, owner_name, owner_image)
-    VALUES (@tile_id, @owner_id, @owner_name, @owner_image)
+  build: db.prepare(`
+    INSERT INTO cafes (tile_id, owner_id, owner_name, owner_image, level, progress)
+    VALUES (@tile_id, @owner_id, @owner_name, @owner_image, 1, 0)
     ON CONFLICT(tile_id) DO UPDATE SET
-      owner_id    = excluded.owner_id,
-      owner_name  = excluded.owner_name,
-      owner_image = excluded.owner_image,
-      built_at    = datetime('now')
+      owner_id = excluded.owner_id, owner_name = excluded.owner_name, owner_image = excluded.owner_image,
+      level = 1, progress = 0, built_at = datetime('now')
+  `),
+  steal: db.prepare(`
+    UPDATE cafes SET owner_id = @owner_id, owner_name = @owner_name, owner_image = @owner_image,
+      progress = 0, built_at = datetime('now') WHERE tile_id = @tile_id
+  `),
+  setLevel: db.prepare(`UPDATE cafes SET level = @level, progress = @progress WHERE tile_id = @tile_id`),
+  insertFull: db.prepare(`
+    INSERT INTO cafes (tile_id, owner_id, owner_name, owner_image, level, progress)
+    VALUES (@tile_id, @owner_id, @owner_name, @owner_image, @level, @progress)
   `),
 };
 
@@ -506,9 +618,32 @@ export function getAllCafes(): Cafe[] {
   return cafeStmts.all.all() as Cafe[];
 }
 
-/** Build or transfer a cafe on a tile to a new owner. */
-export function setCafeOwner(tileId: number, ownerId: string, ownerName: string, ownerImage: string | null): void {
-  cafeStmts.set.run({ tile_id: tileId, owner_id: ownerId, owner_name: ownerName, owner_image: ownerImage });
+/** First visitor BUILDS a fresh level-1 cafe. */
+export function buildCafe(tileId: number, ownerId: string, ownerName: string, ownerImage: string | null): void {
+  cafeStmts.build.run({ tile_id: tileId, owner_id: ownerId, owner_name: ownerName, owner_image: ownerImage });
+}
+
+/** A visitor SEIZES the cafe: new owner, level kept, progress reset. */
+export function stealCafe(tileId: number, ownerId: string, ownerName: string, ownerImage: string | null): void {
+  cafeStmts.steal.run({ tile_id: tileId, owner_id: ownerId, owner_name: ownerName, owner_image: ownerImage });
+}
+
+/** Credit one "use" (toll paid in, or the owner visiting). Levels up at usesPerLevel, capped. */
+export function addCafeUse(tileId: number, usesPerLevel: number, maxLevel: number): PropertyUse | null {
+  const c = getCafe(tileId);
+  if (!c) return null;
+  if (c.level >= maxLevel) return { level: c.level, progress: c.progress, leveledUp: false };
+  let level = c.level;
+  let progress = c.progress + 1;
+  let leveledUp = false;
+  if (progress >= Math.max(1, usesPerLevel)) { level += 1; progress = 0; leveledUp = true; }
+  cafeStmts.setLevel.run({ tile_id: tileId, level, progress });
+  return { level, progress, leveledUp };
+}
+
+/** Force a cafe's level/progress (test/admin only). */
+export function setCafeLevel(tileId: number, level: number, progress = 0): void {
+  cafeStmts.setLevel.run({ tile_id: tileId, level, progress });
 }
 
 export function clearAllCafes(): void {
@@ -524,7 +659,7 @@ export function remapHouses(map: Map<number, number>): void {
   const rows = houseStmts.all.all() as House[];
   const tx = db.transaction(() => {
     db.prepare(`DELETE FROM houses`).run();
-    for (const r of rows) { const nid = map.get(r.tile_id); if (nid != null) houseStmts.set.run({ tile_id: nid, owner_id: r.owner_id, owner_name: r.owner_name, owner_image: r.owner_image }); }
+    for (const r of rows) { const nid = map.get(r.tile_id); if (nid != null) houseStmts.insertFull.run({ tile_id: nid, owner_id: r.owner_id, owner_name: r.owner_name, owner_image: r.owner_image, level: r.level, progress: r.progress }); }
   });
   tx();
 }
@@ -532,7 +667,7 @@ export function remapCafes(map: Map<number, number>): void {
   const rows = cafeStmts.all.all() as Cafe[];
   const tx = db.transaction(() => {
     db.prepare(`DELETE FROM cafes`).run();
-    for (const r of rows) { const nid = map.get(r.tile_id); if (nid != null) cafeStmts.set.run({ tile_id: nid, owner_id: r.owner_id, owner_name: r.owner_name, owner_image: r.owner_image }); }
+    for (const r of rows) { const nid = map.get(r.tile_id); if (nid != null) cafeStmts.insertFull.run({ tile_id: nid, owner_id: r.owner_id, owner_name: r.owner_name, owner_image: r.owner_image, level: r.level, progress: r.progress }); }
   });
   tx();
 }
@@ -611,28 +746,39 @@ export function resetJackpotPot(): void {
   setMeta('jackpot_pot', String(JACKPOT_MIN));
 }
 
-/** Delete every card owned by the viewer(s) matching this username. */
+// The admin "clear cards" actions are a TRUE wipe (moderation/testing) → they clear both the
+// usable inventory AND the permanent collection. (The weekly reset, by contrast, keeps the
+// collection — see resetSeason.)
+/** Delete every card owned by the viewer(s) matching this username (inventory + collection). */
 export function clearCardsByUsername(username: string): boolean {
-  const result = db.prepare(
-    `DELETE FROM viewer_cards WHERE twitch_id IN (SELECT twitch_id FROM viewers WHERE LOWER(username) = LOWER(?))`
-  ).run(username.trim());
-  return result.changes > 0;
+  const sub = `SELECT twitch_id FROM viewers WHERE LOWER(username) = LOWER(@u)`;
+  const tx = db.transaction(() => {
+    const r = db.prepare(`DELETE FROM viewer_cards WHERE twitch_id IN (${sub})`).run({ u: username.trim() });
+    db.prepare(`DELETE FROM viewer_collection WHERE twitch_id IN (${sub})`).run({ u: username.trim() });
+    return r.changes > 0;
+  });
+  return tx();
 }
 
-/** Clear ONE viewer's cards by twitch id. Returns true if any were removed. */
+/** Clear ONE viewer's cards by twitch id (inventory + collection). Returns true if any removed. */
 export function clearCardsByTwitchId(twitchId: string): boolean {
-  return db.prepare(`DELETE FROM viewer_cards WHERE twitch_id = ?`).run(twitchId).changes > 0;
+  const changed = db.prepare(`DELETE FROM viewer_cards WHERE twitch_id = ?`).run(twitchId).changes > 0;
+  db.prepare(`DELETE FROM viewer_collection WHERE twitch_id = ?`).run(twitchId);
+  return changed;
 }
 
-/** Wipe EVERY viewer's card collection (keeps the players themselves). Returns rows deleted. */
+/** Wipe EVERY viewer's cards (inventory + collection; keeps the players). Returns rows deleted. */
 export function clearAllCards(): number {
-  return db.prepare(`DELETE FROM viewer_cards`).run().changes;
+  const n = db.prepare(`DELETE FROM viewer_cards`).run().changes;
+  db.prepare(`DELETE FROM viewer_collection`).run();
+  return n;
 }
 
 /** Wipe ALL players: every viewer + their cards + their houses + cafes. Leaves auth tokens and meta intact. */
 export function wipeAllUsers(): number {
   const tx = db.transaction(() => {
     db.prepare(`DELETE FROM viewer_cards`).run();
+    db.prepare(`DELETE FROM viewer_collection`).run();
     db.prepare(`DELETE FROM houses`).run();
     db.prepare(`DELETE FROM cafes`).run();
     return db.prepare(`DELETE FROM viewers`).run().changes;

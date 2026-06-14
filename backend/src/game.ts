@@ -107,15 +107,65 @@ export function salaryFor(lapsDone: number): number {
 // salary — a 50% bonus (so it scales with laps too, rather than a flat amount).
 export let START_LAND_BONUS = 0.5;
 
+// ── Lap levels (weekly progression) ─────────────────────────────────────────────
+// Level = weekly laps + 1 (everyone starts Lv 1; completing a lap → Lv 2, etc.). Laps RESET on
+// the Monday season wipe, so the level is a fresh weekly climb (no permanent power gap). Tiers
+// give a title + colour + a sparkle hop-trail intensity (0 = none). Every LEVEL_MILESTONE_LAPS
+// laps grants a milestone reward: a free booster + LEVEL_MILESTONE_DICE bonus dice.
+export let LEVEL_MILESTONE_LAPS = 3;
+export let LEVEL_MILESTONE_DICE = 2;
+export const LEVEL_TIERS = [
+  { min: 1,  name: 'Rookie',   color: '#9aa3b2', trail: 0 },
+  { min: 3,  name: 'Wanderer', color: '#5aa06a', trail: 0 },
+  { min: 5,  name: 'Traveler', color: '#5a8fd0', trail: 1 },
+  { min: 7,  name: 'Veteran',  color: '#9a6fd0', trail: 2 },
+  { min: 10, name: 'Legend',   color: '#f0c040', trail: 3 },
+];
+export function levelForLaps(laps: number): number { return Math.max(1, (laps || 0) + 1); }
+export function levelTier(level: number) {
+  let t = LEVEL_TIERS[0];
+  for (const tier of LEVEL_TIERS) if (level >= tier.min) t = tier;
+  return t;
+}
+
 // ── House Rent tiles (4 on the board) ──────────────────────────────────────────
 // First visitor builds + owns the house. Owner landing on it collects flat rent.
 // A different visitor rolls a die: 1–5 pays HOUSE_RENT_PERCENT of THEIR OWN coins
 // to the owner; HOUSE_STEAL_ROLL (6) seizes the house (it's destroyed + rebuilt).
-export let HOUSE_RENT_PERCENT = 0.15;            // share of the visitor's own coins paid as rent (rolls 1–5)
+export let HOUSE_RENT_PERCENT = 0.15;            // base (level-1) share of the visitor's own coins paid as rent
 export let HOUSE_STEAL_ROLL = 6;                 // die value that steals the house
 // Owner landing on their OWN property (house or cafe) gets free dice instead of coins —
 // a real reward for owning + visiting your own property (a "Dice ×2" pop).
 export let PROPERTY_OWNER_DICE = 2;              // dice granted when you land on your own house/cafe
+
+// ── Property leveling (houses + cafes grow by USE) ──────────────────────────────
+// A property levels up by being USED — every rent/toll collected AND every time the owner
+// lands on it counts as one "use"; PROPERTY_USES_PER_LEVEL uses → +1 level, up to
+// PROPERTY_MAX_LEVEL. Higher level = more rent (house) / a higher toll cap (cafe). A steal
+// INHERITS the level but resets the progress (a steal is not a use). All wiped on the Monday
+// season reset, so every week rebuilds from scratch. See db.ts addHouseUse/addCafeUse.
+export let PROPERTY_MAX_LEVEL = 5;               // House → Big House → Mansion → Hotel → Grand Hotel
+export let PROPERTY_USES_PER_LEVEL = 3;          // rent/toll-ins + owner visits needed to advance a level
+export let HOUSE_RENT_LEVEL_STEP = 0.04;         // rent% added per level above 1 (L1 .15 → L5 .31)
+export let CAFE_TOLL_CAP_LEVEL_STEP = 18;        // toll cap added per level above 1 (L1 50 → L5 122)
+
+// Display names per level (index 0 = level 1). Used by the overlay level-up label + !rules.
+export const HOUSE_LEVEL_NAMES = ['House', 'Big House', 'Mansion', 'Hotel', 'Grand Hotel'];
+export const CAFE_LEVEL_NAMES  = ['Cafe', 'Coffee House', 'Bistro', 'Roastery', 'Grand Cafe'];
+export function houseLevelName(level: number): string {
+  return HOUSE_LEVEL_NAMES[Math.max(0, Math.min(HOUSE_LEVEL_NAMES.length - 1, (level || 1) - 1))];
+}
+export function cafeLevelName(level: number): string {
+  return CAFE_LEVEL_NAMES[Math.max(0, Math.min(CAFE_LEVEL_NAMES.length - 1, (level || 1) - 1))];
+}
+/** Rent share for a house at the given level (L1 = base HOUSE_RENT_PERCENT). */
+export function houseRentForLevel(level: number): number {
+  return HOUSE_RENT_PERCENT + Math.max(0, (level || 1) - 1) * HOUSE_RENT_LEVEL_STEP;
+}
+/** Toll cap for a cafe at the given level (L1 = base CAFE_TOLL_CAP). */
+export function cafeTollCapForLevel(level: number): number {
+  return CAFE_TOLL_CAP + Math.max(0, (level || 1) - 1) * CAFE_TOLL_CAP_LEVEL_STEP;
+}
 
 // ── Percent-tax tile (the `-25%` tile) ──────────────────────────────────────────
 // A wealth-scaling tax: takes this share of the player's CURRENT coins (vs the flat
@@ -164,6 +214,25 @@ export let JACKPOT_TAX_SHARE = 1.0;   // share of each tax loss that feeds the p
 //   2+  = steeper (top ranks dominate). Keep it modest so it's never ALWAYS the same person.
 export let DUEL_RANK_BIAS = 1;
 
+// ── Duel = an HP fight (best-of-hearts) ─────────────────────────────────────────
+// Both duelists start with DUEL_HEARTS hearts. Each round both roll a die simultaneously;
+// the higher roll lands a hit (the loser loses a heart), a TIE is a parry (no damage). First
+// to 0 hearts loses. Equal hearts + simultaneous rolls + neutral ties → a provably FAIR 50/50
+// fight. Two-way stakes: the LOSER pays DUEL_STEAL_SHARE of THEIR OWN coins to the winner (so a
+// poor attacker risks little; robbing the rich leader is a big haul, since rivals come from the
+// weekly Top-10). A FLAWLESS win (winner lost no hearts) pays DUEL_FLAWLESS_SHARE instead.
+export let DUEL_HEARTS = 3;
+export let DUEL_STEAL_SHARE = 0.25;
+export let DUEL_FLAWLESS_SHARE = 0.40;
+
+// ── Tile bump (pickpocket) ──────────────────────────────────────────────────────
+// Landing on a tile where other players are RESTING (their persisted position) bumps into them.
+// You pickpocket the single RICHEST resident for BUMP_PERCENT of their coins, capped at BUMP_CAP
+// (so barging into a crowd is never a jackpot — it just taxes whoever's sitting fattest, a gentle
+// catch-up). Small + capped because the resident is passive and can't defend.
+export let BUMP_PERCENT = 0.06;
+export let BUMP_CAP = 40;
+
 // ── Live-editable tunables (dashboard) ──────────────────────────────────────────
 // getTunables() → current values; applyTunables(obj) sets any provided keys. Only the
 // `let` knobs above are here (the const ones need a restart). Used by config.ts.
@@ -172,7 +241,9 @@ export function getTunables(): Record<string, number> {
     START_SALARY, SALARY_LAP_BONUS, START_BALANCE, WELCOME_DICE, START_LAND_BONUS,
     HOUSE_RENT_PERCENT, HOUSE_STEAL_ROLL, PROPERTY_OWNER_DICE, TAX_PERCENT_SHARE,
     CAFE_TOLL_PERCENT, CAFE_TOLL_MIN, CAFE_TOLL_CAP, GAMBLE_MIN_GAIN, JACKPOT_MIN, JACKPOT_TAX_SHARE,
-    DUEL_RANK_BIAS,
+    DUEL_RANK_BIAS, DUEL_HEARTS, DUEL_STEAL_SHARE, DUEL_FLAWLESS_SHARE,
+    PROPERTY_MAX_LEVEL, PROPERTY_USES_PER_LEVEL, HOUSE_RENT_LEVEL_STEP, CAFE_TOLL_CAP_LEVEL_STEP,
+    LEVEL_MILESTONE_LAPS, LEVEL_MILESTONE_DICE, BUMP_PERCENT, BUMP_CAP,
   };
 }
 export function applyTunables(t: Record<string, number | undefined>): void {
@@ -192,6 +263,17 @@ export function applyTunables(t: Record<string, number | undefined>): void {
   if (t.JACKPOT_MIN != null) JACKPOT_MIN = t.JACKPOT_MIN;
   if (t.JACKPOT_TAX_SHARE != null) JACKPOT_TAX_SHARE = t.JACKPOT_TAX_SHARE;
   if (t.DUEL_RANK_BIAS != null) DUEL_RANK_BIAS = Math.max(0, t.DUEL_RANK_BIAS);
+  if (t.DUEL_HEARTS != null) DUEL_HEARTS = Math.max(1, Math.floor(t.DUEL_HEARTS));
+  if (t.DUEL_STEAL_SHARE != null) DUEL_STEAL_SHARE = Math.max(0, t.DUEL_STEAL_SHARE);
+  if (t.DUEL_FLAWLESS_SHARE != null) DUEL_FLAWLESS_SHARE = Math.max(0, t.DUEL_FLAWLESS_SHARE);
+  if (t.PROPERTY_MAX_LEVEL != null) PROPERTY_MAX_LEVEL = Math.max(1, Math.floor(t.PROPERTY_MAX_LEVEL));
+  if (t.PROPERTY_USES_PER_LEVEL != null) PROPERTY_USES_PER_LEVEL = Math.max(1, Math.floor(t.PROPERTY_USES_PER_LEVEL));
+  if (t.HOUSE_RENT_LEVEL_STEP != null) HOUSE_RENT_LEVEL_STEP = Math.max(0, t.HOUSE_RENT_LEVEL_STEP);
+  if (t.CAFE_TOLL_CAP_LEVEL_STEP != null) CAFE_TOLL_CAP_LEVEL_STEP = Math.max(0, t.CAFE_TOLL_CAP_LEVEL_STEP);
+  if (t.LEVEL_MILESTONE_LAPS != null) LEVEL_MILESTONE_LAPS = Math.max(1, Math.floor(t.LEVEL_MILESTONE_LAPS));
+  if (t.LEVEL_MILESTONE_DICE != null) LEVEL_MILESTONE_DICE = Math.max(0, Math.floor(t.LEVEL_MILESTONE_DICE));
+  if (t.BUMP_PERCENT != null) BUMP_PERCENT = Math.max(0, t.BUMP_PERCENT);
+  if (t.BUMP_CAP != null) BUMP_CAP = Math.max(0, Math.floor(t.BUMP_CAP));
 }
 
 // Pick an index 0..n-1 from a rank-sorted list (index 0 = rank 1), biased toward the FRONT by

@@ -128,6 +128,98 @@ function setStripName(name, key) {
   el.style.color = nameColor(key || name);
 }
 
+// ── Lap level: the "Lv N · Tier" pill + the sparkle hop-trail intensity for this roller ──
+let _currentTrail = 0;   // 0 = none; higher tiers leave a denser star trail as they hop
+let _pendingLevel = null; // when leveling up: the new level info to tick TO during the burst
+function _applyLevelPill(level, name, color) {
+  const el = document.getElementById('strip-level');
+  if (!el) return;
+  el.textContent = `Lv ${level}`; // just the number — tier name omitted (colour still reflects the tier)
+  el.style.setProperty('--lvl-color', color || '#9aa3b2');
+  el.classList.remove('hidden');
+}
+function setStripLevel(event) {
+  _currentTrail = event.levelTrail || 0;
+  const el = document.getElementById('strip-level');
+  if (!el) return;
+  if (!event.level || event.level < 1) { el.classList.add('hidden'); _pendingLevel = null; return; }
+  if (event.leveledUp && event.level > 1) {
+    // Show the PRE-roll level; the level-up burst (on passing START) ticks it up.
+    _applyLevelPill(event.level - 1, '', event.levelColor);
+    _pendingLevel = { level: event.level, name: event.levelName, color: event.levelColor };
+  } else {
+    _applyLevelPill(event.level, event.levelName, event.levelColor);
+    _pendingLevel = null;
+  }
+}
+// The "moment": particle burst at the character + the Lv pill ticks up + a fanfare + a floating
+// "⬆️ LEVEL UP!" banner. Fired when a lap completes (passing START).
+function _levelUpBurst() {
+  if (_pendingLevel) { _applyLevelPill(_pendingLevel.level, _pendingLevel.name, _pendingLevel.color); }
+  const lvl = _pendingLevel ? _pendingLevel.level : null;
+  _pendingLevel = null;
+  const el = document.getElementById('strip-level');
+  if (el) { el.classList.remove('lvlpop'); void el.offsetWidth; el.classList.add('lvlpop'); }
+  const c = _charScreenCenter();
+  if (c) {
+    const host = document.createElement('div');
+    host.style.cssText = `position:fixed; left:${c.x}px; top:${c.y}px; width:0; height:0; z-index:106; pointer-events:none;`;
+    document.body.appendChild(host);
+    if (typeof spawnSparkles === 'function') spawnSparkles(host, 26, '#ffe08a', 160);
+    const lab = document.createElement('div');
+    lab.className = 'lvlup-banner';
+    lab.innerHTML = lvl ? `⬆️ LEVEL UP!<span>Lv ${lvl}</span>` : '⬆️ LEVEL UP!';
+    host.appendChild(lab);
+    setTimeout(() => host.remove(), 1900);
+  }
+  if (typeof playPropUpgrade === 'function') playPropUpgrade(); // reuse the upbeat upgrade chime
+}
+// The character's VIEWPORT-space centre (anchored to the avatar/body — same element for a
+// profile pic AND an animal skin, so effects land on the character in both modes). NOTE:
+// getCharacterCenter() returns strip-area-LOCAL coords (for coin particles appended inside the
+// scaled strip), which is wrong for position:fixed hosts — use this for those.
+function _charScreenCenter() {
+  const el = document.getElementById('strip-avatar-wrap') || document.getElementById('strip-token');
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (!r.width) return null;
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+}
+// Drop a few star sparkles at the character's current screen spot — they stay put + fade while
+// the character hops on, leaving a trail behind. Density/icon scales with tier intensity.
+function _hopTrail(intensity, prevTileEl) {
+  if (!intensity || !prevTileEl) return;
+  // Anchor the trail to the tile the character just LEFT (its position:relative wrap). That wrap
+  // lives INSIDE the scrolling #tile-strip, so on a camera pan (4–6 / multi-roll) the trail rides
+  // the board left and stays on the previous tile — instead of a fixed-to-viewport spark sitting
+  // under the (screen-locked) character on the tile it's stepping ONTO.
+  const wrap = prevTileEl.parentElement;
+  if (!wrap) return;
+  const host = document.createElement('div');
+  host.style.cssText = 'position:absolute; left:50%; top:-66px; width:0; height:0; z-index:6; pointer-events:none;';
+  wrap.appendChild(host);
+  // A glowing comet streak gives the trail body; its colour deepens with tier.
+  const col = intensity >= 3 ? 'rgba(255,210,90,0.95)' : intensity >= 2 ? 'rgba(200,170,255,0.92)' : 'rgba(150,210,255,0.9)';
+  const streak = document.createElement('div');
+  streak.className = 'hop-streak';
+  streak.style.setProperty('--streak-col', col);
+  host.appendChild(streak);
+  // Bigger, brighter stars — more of them at higher tiers.
+  const icons = intensity >= 3 ? ['🌟', '⭐', '✨'] : intensity >= 2 ? ['⭐', '✨'] : ['✨'];
+  const n = 3 + intensity * 2;
+  for (let i = 0; i < n; i++) {
+    const s = document.createElement('div');
+    s.className = 'hop-spark';
+    s.textContent = icons[i % icons.length];
+    s.style.fontSize = (16 + Math.random() * 12 + intensity * 2) + 'px';
+    s.style.setProperty('--dx', ((Math.random() - 0.5) * 72) + 'px');
+    s.style.setProperty('--dy', (10 + Math.random() * 46) + 'px');
+    s.style.animationDelay = (Math.random() * 0.1) + 's';
+    host.appendChild(s);
+  }
+  setTimeout(() => host.remove(), 1150);
+}
+
 function connect() {
   ws = new WebSocket(WS_URL);
   ws.onopen  = () => console.log('[WS] connected');
@@ -146,6 +238,7 @@ function handleMessage(msg) {
       syncHouses(msg.houses);
       if (typeof syncCafes === 'function') syncCafes(msg.cafes);
       if (typeof syncSkins === 'function') syncSkins(msg.viewers);
+      if (typeof syncTilePlayers === 'function') syncTilePlayers(msg.viewers); // residents → board pics
       updateLeaderboard(msg.leaderboard.weekly, msg.leaderboard.allTimeMoney, msg.leaderboard.allTimeDice);
       break;
     case 'roll':         enqueueEvent(msg); break;
@@ -263,7 +356,15 @@ function handleSkinSet(msg) {
 // each holds its full duration; a rapid duplicate of a popup still WAITING in the queue
 // is collapsed (keep the latest data) instead of stacking up.
 const popupQueue = [];
-let popupBusy = false;
+let popupBusy = false;          // a big side-panel owns (or is claiming) the screen
+let bigAwaitingStats = false;   // a queued big panel is waiting for the stat stack to clear
+
+// The small stat popups (!dice / !rank, the #stat-stack) and these big side-panels must
+// never share the screen. statsOnScreen() counts EVERY stat card (including ones sliding
+// out) so a big panel only opens once the left edge is truly clear.
+function statsOnScreen() {
+  return document.getElementById('stat-stack').children.length > 0;
+}
 
 function enqueuePopup(event, holdMs) {
   const pending = popupQueue.find(p => p.event.type === event.type);
@@ -273,8 +374,18 @@ function enqueuePopup(event, holdMs) {
 }
 
 async function processNextPopup() {
-  if (!popupQueue.length) { popupBusy = false; return; }
-  popupBusy = true;
+  if (!popupQueue.length) {        // big queue drained → release the screen to stat popups
+    popupBusy = false;
+    bigAwaitingStats = false;
+    processStatQueue();
+    return;
+  }
+  popupBusy = true;                // claim the screen NOW so new stat popups hold off
+  if (statsOnScreen()) {           // …but wait for any on-screen stat popups to finish first
+    bigAwaitingStats = true;       // resumed by onStatSlotFreed once the stack empties
+    return;
+  }
+  bigAwaitingStats = false;
   const { event, holdMs } = popupQueue.shift();
   try { renderPopup(event, holdMs); } catch (e) { console.error('[popup]', e); }
   await sleep(holdMs);
@@ -360,6 +471,9 @@ function onStatEvent(event) {
   // Waiting in the queue → update its data in place (show the latest when it appears).
   const queued = statQueue.find((e) => statKey(e) === key);
   if (queued) { Object.assign(queued, event); return; }
+  // A big side-panel owns (or is claiming) the screen → wait for it, no overlap. The
+  // stat queue drains when the panel closes (processNextPopup → processStatQueue).
+  if (popupBusy) { statQueue.push(event); return; }
   if (!tryShowStat(event)) statQueue.push(event);
 }
 
@@ -386,11 +500,20 @@ function removeStatPopup(el) {
   clearTimeout(el._timer);
   el.classList.add('leaving');     // exclude from key-matching while it animates out
   el.classList.remove('visible');  // slide back off the left
-  setTimeout(() => { el.remove(); processStatQueue(); }, 460);
+  setTimeout(() => { el.remove(); onStatSlotFreed(); }, 460);
 }
 
-// A slot freed → fill it with as many queued popups as now fit (in arrival order).
+// A stat card finished leaving. If a big panel is waiting for the stack to empty, hand the
+// screen over the moment it's clear; otherwise pull in any queued stat popups.
+function onStatSlotFreed() {
+  if (bigAwaitingStats && !statsOnScreen()) { processNextPopup(); return; }
+  processStatQueue();
+}
+
+// A slot freed → fill it with as many queued popups as now fit (in arrival order). Never
+// while a big side-panel owns the screen — those stat popups wait for it to close.
 function processStatQueue() {
+  if (popupBusy) return;
   while (statQueue.length && tryShowStat(statQueue[0])) statQueue.shift();
 }
 
@@ -422,6 +545,7 @@ function renderMoneyCard(el, msg) {
     : 'Unranked this week';
   el.querySelector('.sp-lines').innerHTML =
     `<div>🪙 ${msg.weeklyCoins} this week</div>` +
+    (msg.level ? `<div class="mp-muted">⭐ Lv ${msg.level} this week</div>` : '') +
     `<div class="mp-muted">🏆 ${msg.lifetimeEarned} all-time earned</div>`;
 }
 
@@ -475,10 +599,11 @@ function showHousesInfo(msg, holdMs) {
     const row = document.createElement('div');
     row.className = 'house-row';
     if (h.owner) {
+      const lvl = h.level ? `<span class="hr-lvl">Lv.${h.level} ${h.levelName || ''}</span>` : '';
       row.innerHTML = `<span class="hr-tile">Tile ${h.tileId}</span>` +
         `<span class="hr-emoji">${emoji}</span>` +
         `<img src="${h.owner.profileImage || 'assets/avatar-fallback.svg'}" alt="" />` +
-        `<span class="hr-name">${h.owner.displayName}</span>`;
+        `<span class="hr-name">${h.owner.displayName}</span>` + lvl;
     } else {
       row.innerHTML = `<span class="hr-tile">Tile ${h.tileId}</span>` +
         `<span class="hr-emoji">${emoji}</span>` +
@@ -590,9 +715,9 @@ function showRulesInfo(msg, holdMs) {
     ['🩷', '#DDA9C0', 'Tax -%',  `Loses ${r.taxPercent || 25}% of your coins — hurts the rich most.`],
     ['🎴', '#CDE7FF', 'Booster', `Win cards that auto-boost your coins.`],
     ['🎲', '#ABD7E8', 'Die +1',  `Free extra die — roll again!`],
-    ['🏠', '#C4CDEE', 'House',   `Build it; visitors pay ${r.houseRentPercent}% rent (roll 6 = steal). Land on YOUR own → Dice ×${dice}!`],
-    ['☕', '#E8D8B0', 'Cafe',    `Build it; passers-by pay you a coffee toll. Land on it to take over. Your own → Dice ×${dice}!`],
-    ['⚔️', '#E3ABC0', 'Duel',    `Battle a rival — win to steal 25% of their coins.`],
+    ['🏠', '#C4CDEE', 'House',   `Build it; rent grows ${r.houseRentPercent}%→${r.houseRentMaxPercent || 31}% as it levels up to a ${r.houseTopName || 'Grand Hotel'}. Roll 6 = steal (keeps its level!). Your own → Dice ×${dice}.`],
+    ['☕', '#E8D8B0', 'Cafe',    `Build it; passers pay a toll & it grows toward a ${r.cafeTopName || 'Grand Cafe'}. Land on it to take over. Your own → Dice ×${dice}.`],
+    ['⚔️', '#E3ABC0', 'Duel',    `Fight a rival — best of ${r.duelHearts || 3} hearts. The loser pays ${r.duelStealPercent || 25}% of their coins!`],
     ['❓', '#D4C5F0', 'Gamble',  `Risk your coins for a big swing (min win ${r.gambleMinGain}).`],
     ['💰', '#F0D88C', 'Jackpot', `Win the whole hidden pot!`],
   ];
@@ -609,7 +734,7 @@ function showRulesInfo(msg, holdMs) {
 function syncHouses(houses) {
   if (typeof HOUSES !== 'object') return;
   for (const k of Object.keys(HOUSES)) delete HOUSES[k];
-  (houses || []).forEach((h) => { HOUSES[h.tileId] = h.owner; });
+  (houses || []).forEach((h) => { HOUSES[h.tileId] = Object.assign({ level: h.level || 1 }, h.owner); });
 }
 
 // ── Animation queue ───────────────────────────────────────────────────────────
@@ -646,14 +771,25 @@ async function animateRollEvent(event) {
   const moreToCome = !!(event.seq && !event.seq.last);
   if (event.welcome) await animateWelcome(event);
   const hasStartPack = !!(event.startPack && event.startPack.cards && event.startPack.cards.length);
-  // Keep the board + character ON SCREEN through a pass-START pack OR while more throws remain.
-  await animateRollCore(event, { keepPanel: hasStartPack || moreToCome });
+  const m = event.milestone;
+  const hasMilestone = !!(m && m.booster && m.booster.cards && m.booster.cards.length);
+  // Keep the board + character ON SCREEN through a pass-START pack / milestone OR more throws.
+  await animateRollCore(event, { keepPanel: hasStartPack || hasMilestone || moreToCome });
   if (hasStartPack) {
     await sleep(350);
     await animateBoosterOpen(event.startPack, { displayName: event.displayName, profileImage: event.profileImage, twitchId: event.twitchId });
-    if (!moreToCome) document.getElementById('roll-panel').classList.remove('visible');
-    await sleep(moreToCome ? 200 : 600);
+    await sleep(300);
   }
+  if (hasMilestone) {
+    // Lap milestone: a banner + the bonus dice drop + a free pack.
+    await sleep(250);
+    if (typeof showToast === 'function') showToast(`🏅 Milestone! Lv ${m.level} — +${m.dice} dice & a free pack!`, 3400);
+    if (m.dice > 0 && typeof grantPropertyDie === 'function') grantPropertyDie(m.dice, event.newDice);
+    await sleep(820);
+    await animateBoosterOpen(m.booster, { displayName: event.displayName, profileImage: event.profileImage, twitchId: event.twitchId });
+    await sleep(300);
+  }
+  if ((hasStartPack || hasMilestone) && !moreToCome) { document.getElementById('roll-panel').classList.remove('visible'); await sleep(600); }
 }
 
 // ── Player frame / skin ───────────────────────────────────────────────────────
@@ -757,6 +893,9 @@ function camAdvanceOne(cap, onReveal) {
   _camScreenIdx = _camCharDom - _camScroll;
   if (onReveal) onReveal(_camCharDom);
   revealStripTile(_camCharDom);
+  // Sparkle trail at higher tiers — drop it on the tile just LEFT (`_camCharDom - 1`), anchored to
+  // that tile so it rides the board pan (see _hopTrail). _camCharDom was just incremented above.
+  if (_currentTrail > 0) _hopTrail(_currentTrail, strip.querySelectorAll('.strip-tile')[_camCharDom - 1]);
   if (typeof playTok === 'function') playTok();
   strip.style.transition = 'transform 0.42s cubic-bezier(0.33, 1, 0.68, 1)';
   strip.style.transform = `translateX(${-_camScroll * _camTileStep}px)`;
@@ -792,6 +931,11 @@ async function animateRollCore(event, opts = {}) {
   if (typeof setTokenSkin === 'function') setTokenSkin(skinFor(event.twitchId, event.skin), profileImage);
   applyRankGlow(event.twitchId); // Top-5-this-week → gold shimmer frame on the token
   setStripName(displayName, event.twitchId);
+  setStripLevel(event); // Lv pill + tier; stores the sparkle-trail intensity for the hop
+  _currentRollerId = event.twitchId; // don't draw the roller as a resident on the strip
+  // Seed the landing tile's residents from the payload so their pics are already ON the tile as
+  // the character hops toward it (instead of popping in at landing — esp. in the test/fresh overlay).
+  if (event.tilePlayers && typeof event.toTile === 'number') _tileResidents[event.toTile] = event.tilePlayers;
   document.getElementById('strip-dice').classList.add('hidden');
   document.getElementById('strip-coins').classList.add('hidden');
   document.getElementById('strip-rolled').classList.add('hidden');
@@ -922,7 +1066,7 @@ async function animateRollCore(event, opts = {}) {
     await hopRun(stop.off - cursorOff);
     if (stop.kind === 'start') {
       if (weeklyRunning != null) weeklyRunning += (event.salary || 0);
-      await animateStartPass(event.salary || 0, weeklyRunning);
+      await animateStartPass(event.salary || 0, weeklyRunning, event);
     } else {
       if (weeklyRunning != null) weeklyRunning = Math.max(0, weeklyRunning - (event.cafeToll.amount || 0));
       if (typeof animateCafeToll === 'function') await animateCafeToll(event.cafeToll, weeklyRunning);
@@ -937,7 +1081,7 @@ async function animateRollCore(event, opts = {}) {
 
 // Passing START: stop on the tile, collect salary (money up + coins + lap fanfare), then
 // the badge slot-rolls to `weeklyTarget`. The character carries on right after.
-async function animateStartPass(salary, weeklyTarget) {
+async function animateStartPass(salary, weeklyTarget, event) {
   if (typeof playLapComplete === 'function') playLapComplete();
   await sleep(320); // brief beat standing on START
   if (typeof showEffectResult === 'function') {
@@ -945,8 +1089,155 @@ async function animateStartPass(salary, weeklyTarget) {
   }
   if (typeof triggerCoinParticles === 'function') triggerCoinParticles({ type: 'start', coins: salary });
   if (typeof animateWeeklyCoinsTo === 'function' && typeof weeklyTarget === 'number') animateWeeklyCoinsTo(weeklyTarget);
+  // Completing a lap = a LEVEL UP → the burst (pill ticks up + sparkles + fanfare + banner).
+  if (event && event.leveledUp) { await sleep(280); _levelUpBurst(); }
   await sleep(900); // short — walk on after the salary registers
   if (typeof hideEffectResult === 'function') hideEffectResult();
+}
+
+// ── Players on the board + tile bump (pickpocket) ─────────────────────────────
+// _tileResidents: position → [{twitchId, displayName, profileImage, coins}] (richest-first),
+// synced from `state` — used to draw small profile pics ON each board tile (Layer A) and to
+// fly coins on a mug. _currentRollerId is excluded (they're the one hopping).
+let _tileResidents = {};
+let _currentRollerId = null;
+function syncTilePlayers(viewers) {
+  _tileResidents = {};
+  Object.values(viewers || {}).forEach((v) => {
+    const pos = v.position || 0;
+    (_tileResidents[pos] = _tileResidents[pos] || []).push({ twitchId: v.twitchId, displayName: v.displayName, profileImage: v.profileImage, coins: v.coins || 0, skin: v.skin || null });
+  });
+  for (const k in _tileResidents) _tileResidents[k].sort((a, b) => b.coins - a.coins); // richest first
+}
+// Draw the small resident profile pics ON a board tile (called from board.js per tile). The 3
+// RICHEST (the list is sorted richest-first) + a "+N" for the rest; the current roller is left
+// out. `from` (an array) overrides the state map (used by the bump so a test/landing always
+// shows its own residents).
+function renderStripResidents(wrap, tileEl, tileId, from) {
+  const list = (from || _tileResidents[tileId] || []).filter((p) => !p.twitchId || p.twitchId !== _currentRollerId);
+  if (!list.length) return;
+  wrap.querySelector('.tile-residents')?.remove();
+  const host = document.createElement('div'); host.className = 'tile-residents';
+  list.slice(0, 3).forEach((p) => {
+    // If this resident equipped a Fat Animal, stand a SMALL static idle sprite on the tile (looks
+    // like a little NPC); otherwise show their round profile pic. Either way it sits above the
+    // tile label, so the tile name stays readable.
+    const skin = (typeof skinFor === 'function') ? skinFor(p.twitchId, p.skin) : null;
+    const idle = skin && typeof animalData === 'function' && (animalData(skin)?.frames?.idle || [])[0];
+    if (idle) {
+      const an = document.createElement('div'); an.className = 'tile-resident-animal';
+      an.style.backgroundImage = `url("${idle}")`;
+      // A tiny profile pic floats ABOVE the animal's head (below would cover the tile label), so
+      // you can still tell WHO each animal is.
+      const mini = document.createElement('img'); mini.className = 'tile-resident-mini';
+      mini.src = p.profileImage || 'assets/avatar-fallback.svg'; mini.onerror = () => { mini.src = 'assets/avatar-fallback.svg'; };
+      an.appendChild(mini);
+      host.appendChild(an);
+    } else {
+      const im = document.createElement('img'); im.className = 'tile-resident-pic';
+      im.src = p.profileImage || 'assets/avatar-fallback.svg'; im.onerror = () => { im.src = 'assets/avatar-fallback.svg'; };
+      host.appendChild(im);
+    }
+  });
+  if (list.length > 3) { const m = document.createElement('div'); m.className = 'tile-resident-more'; m.textContent = `+${list.length - 3}`; host.appendChild(m); }
+  wrap.appendChild(host);
+  return host;
+}
+// The MUG, as a compact duel-style face-off a bit ABOVE the board: robber (you) on the left,
+// victim on the right, both with pic + name + money badge. Coins stream victim → robber and the
+// two money labels tick at the SAME time (victim ↓, robber ↑), like the duel result.
+async function animateBump(event) {
+  const b = event.bump;
+  if (!b || !b.victim) return;
+  const amount = b.amount || 0;
+  const v = b.victim;
+  const vName = v.displayName || 'Rival';
+  const overlay = document.getElementById('bump-overlay');
+  const robber = document.getElementById('bump-robber');
+  const victim = document.getElementById('bump-victim');
+  if (!overlay || !robber || !victim) return;
+
+  // Robber = the roller (numbers off the roll payload — weeklyCoins is the post-mug total).
+  const rAfter = (typeof event.weeklyCoins === 'number') ? event.weeklyCoins : 0;
+  const rBefore = Math.max(0, rAfter - amount);
+  robber.querySelector('.bump-pic').src = event.profileImage || 'assets/avatar-fallback.svg';
+  robber.querySelector('.bump-name').textContent = event.displayName || 'You';
+  victim.querySelector('.bump-pic').src = v.profileImage || 'assets/avatar-fallback.svg';
+  victim.querySelector('.bump-name').textContent = vName;
+  victim.classList.remove('robbed');
+
+  const rMoney = robber.querySelector('.bump-money');
+  const vMoney = victim.querySelector('.bump-money');
+  const setBadge = (typeof setBadgeRank === 'function') ? setBadgeRank : null;
+  rMoney.querySelector('.coin-val').textContent = rBefore;
+  vMoney.querySelector('.coin-val').textContent = (typeof v.coinsBefore === 'number') ? v.coinsBefore : 0;
+  if (setBadge) { setBadge(rMoney, event.weeklyRankBefore); setBadge(vMoney, v.rankBefore); }
+  rMoney.classList.remove('hidden'); vMoney.classList.remove('hidden');
+
+  // The board token's badges (money / dice-left) and name-row (name + Lv pill) sit above the
+  // character and would float behind the face-off — hide them for the face-off, restore after
+  // (the money badge re-animates on the tile's own resolve right after this).
+  const sCoins = document.getElementById('strip-coins'), sDice = document.getElementById('strip-dice');
+  const sRolled = document.getElementById('strip-rolled'), sNameRow = document.getElementById('strip-namerow');
+  const wasShown = { coins: sCoins && !sCoins.classList.contains('hidden'), dice: sDice && !sDice.classList.contains('hidden') };
+  [sCoins, sDice, sRolled].forEach((el) => el && el.classList.add('hidden'));
+  if (sNameRow) sNameRow.style.visibility = 'hidden';
+
+  // ── Enter ──
+  overlay.classList.remove('hidden', 'closing');
+  void overlay.offsetWidth;
+  overlay.classList.add('active');
+  if (typeof showToast === 'function') {
+    showToast(amount > 0 ? `🥷 ${event.displayName} mugged ${vName} for 💰${amount}!` : `😶 ${event.displayName} bumped ${vName} — nothing to take`, 3000);
+  }
+  if (typeof playWhoosh === 'function') playWhoosh();
+  await sleep(620);
+
+  if (amount > 0) {
+    victim.classList.add('robbed');                       // the victim pic shakes
+    if (typeof playTax === 'function') playTax();
+    const rr = robber.querySelector('.bump-pic').getBoundingClientRect();
+    const vr = victim.querySelector('.bump-pic').getBoundingClientRect();
+    _coinFlowXY(vr.left + vr.width / 2, vr.top + vr.height / 2, rr.left + rr.width / 2, rr.top + rr.height / 2, amount);
+    // Both labels tick CONCURRENTLY (victim drops, robber climbs), rank refreshes after.
+    if (typeof slotRollCoins === 'function') {
+      slotRollCoins(vMoney.querySelector('.coin-val'), (typeof v.coinsAfter === 'number') ? v.coinsAfter : 0)
+        .then(() => { if (setBadge) setBadge(vMoney, v.rank); });
+      slotRollCoins(rMoney.querySelector('.coin-val'), rAfter)
+        .then(() => { if (setBadge) setBadge(rMoney, event.weeklyRank); });
+    }
+    if (typeof animalCheer === 'function') animalCheer();  // the robber's happy hop on the strip
+    await sleep(1500);
+  } else {
+    await sleep(900);
+  }
+
+  // ── Exit ──
+  overlay.classList.add('closing');
+  await sleep(380);
+  overlay.classList.remove('active', 'closing');
+  overlay.classList.add('hidden');
+  // Restore the strip badges that were showing (money badge re-animates on the tile resolve).
+  if (wasShown.coins) sCoins.classList.remove('hidden');
+  if (wasShown.dice)  sDice.classList.remove('hidden');
+  if (sNameRow) sNameRow.style.visibility = '';
+}
+// Coins stream from (x0,y0) to (x1,y1) — host on <body> so position:fixed is viewport-relative.
+function _coinFlowXY(x0, y0, x1, y1, amount) {
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed; left:0; top:0; width:0; height:0; z-index:122; pointer-events:none;';
+  document.body.appendChild(host);
+  const n = Math.min(16, 6 + Math.floor(amount / 5));
+  for (let i = 0; i < n; i++) {
+    const c = document.createElement('div'); c.className = 'bump-coin'; c.textContent = '🪙';
+    const jx = (Math.random() - 0.5) * 26, jy = (Math.random() - 0.5) * 20;
+    c.style.left = (x0 + jx) + 'px'; c.style.top = (y0 + jy) + 'px';
+    c.style.setProperty('--x1', (x1 - x0 - jx) + 'px');
+    c.style.setProperty('--y1', (y1 - y0 - jy) + 'px');
+    c.style.animationDelay = (i * 0.045) + 's';
+    host.appendChild(c);
+  }
+  setTimeout(() => host.remove(), 1500);
 }
 
 // ── Shared landing renderer ───────────────────────────────────────────────────
@@ -959,6 +1250,10 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
   // (toTile === 0, the bullseye) is the destination — the 'start' tile branch below shows
   // the bonus amount; just play the lap fanfare here.
   if (passedStart && event.toTile === 0) playLapComplete();
+
+  // Tile bump: you landed where other players were resting → the mug face-off plays FIRST
+  // (coins fly victim → robber, both money labels tick), then the tile's own effect.
+  if (event.bump) await animateBump(event);
 
   // Booster tile: show the tile result briefly, then the pack-rip reveal. Keep the
   // character + tiles ON SCREEN through the reveal (the reveal docks in the LEFT column
@@ -987,16 +1282,14 @@ async function playLandingEffect(event, displayName, profileImage, effect, toIdx
     await sleep(450);
     if (event.duel.skipped) showToast(`${displayName} found no rivals to duel!`);
     else {
-      // The card activates only AFTER the duel's 2nd phase resolves (loser faded,
-      // winner centred + crowned) — fired from animateDuel's onResolved hook so it
-      // flies in over the held result screen, never before there's a winner.
+      // The roller's coin card activates AFTER the fight resolves (winner crowned) — a GAIN
+      // card if they won, a LOSS card if they lost (so the sign matches). The ⚔️ shield
+      // (+1 heart) is handled inside animateDuel at the start, not here.
       const onDuelResolved = () => {
-        if (event.duel.defenderCard) animateCardActivation(event.duel.defenderCard);
-        else if (event.cardActivation) animateCardActivation(event.cardActivation, event.duel.amount || 0);
+        if (event.cardActivation) animateCardActivation(event.cardActivation, event.duel.win ? (event.duel.amount || 0) : -(event.duel.amount || 0));
       };
-      // A gain card (not the defender's ⚔️) will show the stolen amount, so the duel
-      // banner drops the "💰X" to avoid showing it twice.
-      const duelGainCard = !!event.cardActivation && !event.duel.defenderCard;
+      // The roller's coin card shows the amount, so the duel banner drops the "💰X".
+      const duelGainCard = !!event.cardActivation;
       const atkSkin = (typeof skinFor === 'function') ? skinFor(event.twitchId, event.skin) : null;
       // The attacker's rank before/after rides the top-level payload — hand it to the duel
       // so its money/rank badge can refresh the same as the strip.

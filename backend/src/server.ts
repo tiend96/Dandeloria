@@ -14,6 +14,7 @@ import {
   getViewerByName,
   updateViewerState,
   getAllViewers,
+  getViewersAtPosition,
   getWeeklyLeaderboard,
   getAllTimeMoneyLeaderboard,
   getAllTimeDiceLeaderboard,
@@ -24,6 +25,7 @@ import {
   resetDiceByUsername,
   recordCardPull,
   getViewerCardCounts,
+  getViewerCollection,
   consumeCard,
   clearCardsByUsername,
   clearCardsByTwitchId,
@@ -31,11 +33,17 @@ import {
   wipeAllUsers,
   getHouse,
   getAllHouses,
-  setHouseOwner,
+  buildHouse,
+  stealHouse,
+  addHouseUse,
+  setHouseLevel,
   clearAllHouses,
   getCafe,
   getAllCafes,
-  setCafeOwner,
+  buildCafe,
+  stealCafe,
+  addCafeUse,
+  setCafeLevel,
   clearAllCafes,
   getJackpotPot,
   addToJackpotPot,
@@ -62,6 +70,12 @@ import {
   HOUSE_RENT_PERCENT,
   HOUSE_STEAL_ROLL,
   PROPERTY_OWNER_DICE,
+  PROPERTY_MAX_LEVEL,
+  PROPERTY_USES_PER_LEVEL,
+  houseRentForLevel,
+  houseLevelName,
+  cafeTollCapForLevel,
+  cafeLevelName,
   TAX_PERCENT_SHARE,
   CAFE_TOLL_PERCENT,
   CAFE_TOLL_MIN,
@@ -76,6 +90,15 @@ import {
   SALARY_LAP_BONUS,
   WATCH_BONUS_INTERVAL_MINUTES,
   salaryFor,
+  levelForLaps,
+  levelTier,
+  LEVEL_MILESTONE_LAPS,
+  LEVEL_MILESTONE_DICE,
+  BUMP_PERCENT,
+  BUMP_CAP,
+  DUEL_HEARTS,
+  DUEL_STEAL_SHARE,
+  DUEL_FLAWLESS_SHARE,
   rollDice,
   pickRankWeightedIndex,
   advancePosition,
@@ -155,11 +178,11 @@ function buildState() {
     cards: CARDS.map(decorate),
     rarities: RARITIES,
     houses: getAllHouses().map((h) => ({
-      tileId: h.tile_id,
+      tileId: h.tile_id, level: h.level,
       owner: { displayName: h.owner_name, profileImage: h.owner_image },
     })),
     cafes: getAllCafes().map((c) => ({
-      tileId: c.tile_id,
+      tileId: c.tile_id, level: c.level,
       owner: { displayName: c.owner_name, profileImage: c.owner_image },
     })),
     jackpotPot: getJackpotPot(), // included for completeness; the overlay shows no meter
@@ -194,7 +217,7 @@ function broadcastInventory(twitchId: string): void {
 function broadcastCollection(twitchId: string): void {
   const viewer = getViewer(twitchId);
   if (!viewer) return;
-  const col = buildCollection(getViewerCardCounts(twitchId));
+  const col = buildCollection(getViewerCollection(twitchId)); // permanent collection (ever-owned)
   broadcast({ type: 'show-collection', displayName: viewer.display_name, ...col });
 }
 
@@ -254,6 +277,7 @@ function broadcastMoney(requesterId: string, targetName?: string): void {
     lifetimeEarned: viewer.lifetime_earned,
     rank: getWeeklyRank(viewer.twitch_id),
     totalPlayers: getPlayerCount(),
+    level: levelForLaps(viewer.laps),   // weekly lap level → "Lv N" on the card
   });
 }
 
@@ -270,6 +294,8 @@ function broadcastHouses(): void {
         kind: t.type,                                  // 'house' | 'cafe' → emoji on the overlay
         emoji: t.type === 'cafe' ? '☕' : '🏠',
         owner: o ? { displayName: o.owner_name, profileImage: o.owner_image } : null,
+        level: o ? o.level : null,
+        levelName: o ? (t.type === 'cafe' ? cafeLevelName(o.level) : houseLevelName(o.level)) : null,
       };
     });
   broadcast({ type: 'houses-info', houses });
@@ -286,11 +312,11 @@ function broadcastBoardMap(twitchId?: string): void {
       ? { position: viewer.position, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '' }
       : null,
     houses: getAllHouses().map((h) => ({
-      tileId: h.tile_id,
+      tileId: h.tile_id, level: h.level,
       owner: { displayName: h.owner_name, profileImage: h.owner_image },
     })),
     cafes: getAllCafes().map((c) => ({
-      tileId: c.tile_id,
+      tileId: c.tile_id, level: c.level,
       owner: { displayName: c.owner_name, profileImage: c.owner_image },
     })),
   });
@@ -310,10 +336,17 @@ function broadcastRules(): void {
       welcomeDice: WELCOME_DICE,
       watchInterval: WATCH_BONUS_INTERVAL_MINUTES,
       houseRentPercent: Math.round(HOUSE_RENT_PERCENT * 100),
+      houseRentMaxPercent: Math.round(houseRentForLevel(PROPERTY_MAX_LEVEL) * 100),
       cafeTollPercent: Math.round(CAFE_TOLL_PERCENT * 100),
       propertyDice: PROPERTY_OWNER_DICE,
+      propertyMaxLevel: PROPERTY_MAX_LEVEL,
+      propertyUsesPerLevel: PROPERTY_USES_PER_LEVEL,
+      houseTopName: houseLevelName(PROPERTY_MAX_LEVEL),  // "Grand Hotel"
+      cafeTopName: cafeLevelName(PROPERTY_MAX_LEVEL),    // "Grand Cafe"
       taxPercent: Math.round(TAX_PERCENT_SHARE * 100),
       gambleMinGain: GAMBLE_MIN_GAIN,
+      duelHearts: DUEL_HEARTS,
+      duelStealPercent: Math.round(DUEL_STEAL_SHARE * 100),
     },
   });
 }
@@ -506,6 +539,8 @@ async function processRoll(
   // pack (same generous rates as the welcome pack).
   let startPack: object | null = null;
   let salary = 0;
+  let milestone: object | null = null; // lap-milestone reward (booster + bonus dice)
+  let milestoneDice = 0;
   if (passedStart) {
     salary = salaryFor(viewer.laps); // viewer.laps = laps completed BEFORE this one
     // Landing EXACTLY on START (a bullseye) pays a START_LAND_BONUS (+50%) on top.
@@ -518,6 +553,14 @@ async function processRoll(
     if (!escapeInfo) startPack = openBooster(twitchId, { size: rollBoosterSize() });
     // Landing exactly ON START shows the tile message — reflect the real (bonus) amount.
     if (bullseye) effect.message = `🎯 BULLSEYE on START — +💰${salary} (incl. +${Math.round(START_LAND_BONUS * 100)}%)!`;
+    // Lap MILESTONE: every LEVEL_MILESTONE_LAPS laps → a bonus booster + bonus dice (on top
+    // of the salary/startPack). `viewer.laps + lapsGained` is the new lap total (1 lap/roll max).
+    const lapsAfter = viewer.laps + lapsGained;
+    if (LEVEL_MILESTONE_LAPS > 0 && lapsAfter > 0 && lapsAfter % LEVEL_MILESTONE_LAPS === 0) {
+      milestoneDice = LEVEL_MILESTONE_DICE;
+      milestone = { laps: lapsAfter, level: levelForLaps(lapsAfter), dice: milestoneDice,
+        booster: openBooster(twitchId, { size: rollBoosterSize() }) };
+    }
   }
 
   // Best-owned coin card applied to ANY +gain / -loss a player sees — tiles, gamble,
@@ -580,8 +623,10 @@ async function processRoll(
     booster = openBooster(twitchId);
   }
 
-  // Duel tile: pick a random rival from the weekly Top 10, both roll a die. Attacker
-  // (roller) must roll HIGHER to steal 25% of the rival's coins; tie/lower = nothing.
+  // Duel tile: an HP FIGHT vs a weekly Top-10 rival. Both start with DUEL_HEARTS; each round both
+  // roll a die, higher hits (loser loses a heart), tie = parry. First to 0 hearts loses. Equal
+  // hearts → a fair 50/50. TWO-WAY stakes: the LOSER pays DUEL_STEAL_SHARE of THEIR OWN coins
+  // (DUEL_FLAWLESS_SHARE on a flawless win). A ⚔️ duel-protect card on the rival = +1 heart.
   let duel: object | null = null;
   if (effect.type === 'duel') {
     const rivals = getWeeklyLeaderboard().filter((o: any) => o.twitch_id !== twitchId);
@@ -591,45 +636,70 @@ async function processRoll(
       // rivals are sorted best-first (rank 1 = index 0); pick with a bias toward the top.
       const opp: any = rivals[pickRankWeightedIndex(rivals.length)];
       const oppViewer = getViewer(opp.twitch_id);
-      const attackerDie = rollDice();
-      const defenderDie = rollDice();
-      // A ⚔️ duel-protect card on the defender repels an attack that WOULD have landed.
-      // It only "engages" (and animates) when the attacker actually out-rolled — if the
-      // defender wins on the dice anyway, the card stays dormant (not shown as wasted).
       const ownsDuelProtect = ownsEffectKind(getViewerCardCounts(opp.twitch_id), 'duel-protect');
-      const attackerOutrolled = attackerDie > defenderDie;
-      const protectionEngaged = attackerOutrolled && ownsDuelProtect;
-      if (protectionEngaged) consumeKind(opp.twitch_id, 'duel-protect'); // shield used up
-      const win = attackerOutrolled && !ownsDuelProtect;
-      let amount = win ? Math.floor((oppViewer?.coins ?? 0) * 0.25) : 0;
-      const defenderCoinsBefore = oppViewer?.weekly_coins ?? 0; // weekly balances → both sides' money slot-rolls on the duel screen
+      if (ownsDuelProtect) consumeKind(opp.twitch_id, 'duel-protect'); // shield → +1 heart, used up
+      const atkStart = DUEL_HEARTS;
+      const defStart = DUEL_HEARTS + (ownsDuelProtect ? 1 : 0);
+      // ── Simulate the fight (both roll each round, higher hits, tie = parry) ──
+      let aH = atkStart, dH = defStart;
+      const rounds: { a: number; d: number; hit: 'a' | 'd' | 'parry' }[] = [];
+      while (aH > 0 && dH > 0 && rounds.length < 50) {
+        const a = rollDice(), d = rollDice();
+        let hit: 'a' | 'd' | 'parry' = 'parry';
+        if (a > d) { dH--; hit = 'a'; } else if (d > a) { aH--; hit = 'd'; }
+        rounds.push({ a, d, hit });
+      }
+      const win = aH > 0;                                   // attacker won iff they still have hearts
+      const flawless = (win ? aH : dH) === (win ? atkStart : defStart); // winner lost no hearts
+      const share = flawless ? DUEL_FLAWLESS_SHARE : DUEL_STEAL_SHARE;
+
+      // ── Two-way stakes: the LOSER pays `share` of THEIR OWN coins. The roller's card animates
+      //    (gain card if they won, loss card if they lost). ──
+      let amount = 0; // coins transferred to the winner (≥ 0)
+      const defenderCoinsBefore = oppViewer?.weekly_coins ?? 0; // weekly balances → both sides slot-roll on the duel screen
       const defenderRankBefore = getWeeklyRank(opp.twitch_id);
       let defenderCoins = defenderCoinsBefore;
       let defenderRank = defenderRankBefore;
-      if (win && amount > 0) {
-        // Both sides' cards activate: defender's loss card softens the hit, attacker's
-        // gain card boosts the steal.
-        const defCC = cardCoins(opp.twitch_id, -amount);
-        adjustCoins(opp.twitch_id, defCC.coins);   // rival loses (after their loss cards)
-        defenderCoins = Math.max(0, defenderCoinsBefore + defCC.coins);
-        defenderRank = getWeeklyRank(opp.twitch_id); // rank AFTER the rival's loss
-        const atkCC = cardCoins(twitchId, amount);
-        if (atkCC.activated) cardActivation = atkCC.activated;
-        amount = atkCC.coins;                       // roller gains (after their gain cards)
-        newCoins += amount;
-        newWeeklyCoins += amount;
+      if (win) {
+        // Attacker wins → defender (loser) pays. Defender's loss card softens; attacker's gain card boosts.
+        const base = Math.floor((oppViewer?.coins ?? 0) * share);
+        if (base > 0) {
+          const defCC = cardCoins(opp.twitch_id, -base);
+          adjustCoins(opp.twitch_id, defCC.coins);
+          defenderCoins = Math.max(0, defenderCoinsBefore + defCC.coins);
+          defenderRank = getWeeklyRank(opp.twitch_id);
+          const atkCC = cardCoins(twitchId, -defCC.coins); // gain = what the defender actually lost
+          if (atkCC.activated) cardActivation = atkCC.activated;
+          amount = atkCC.coins;
+          newCoins += amount; newWeeklyCoins += amount;
+        }
+      } else {
+        // Defender wins → attacker (the roller, loser) pays. Attacker's loss card softens (animated).
+        const base = Math.floor(viewer.coins * share);
+        if (base > 0) {
+          const atkCC = cardCoins(twitchId, -base);
+          if (atkCC.activated) cardActivation = atkCC.activated;
+          const paid = -atkCC.coins;
+          newCoins = Math.max(0, newCoins - paid);
+          newWeeklyCoins = Math.max(0, newWeeklyCoins - paid);
+          const defCC = cardCoins(opp.twitch_id, paid); // defender's gain card boosts what they take
+          adjustCoins(opp.twitch_id, defCC.coins);
+          defenderCoins = Math.max(0, defenderCoinsBefore + defCC.coins);
+          defenderRank = getWeeklyRank(opp.twitch_id);
+          amount = paid;                                // what the attacker lost (for the banner)
+        }
       }
       duel = {
         opponent: { displayName: opp.display_name, profileImage: opp.profile_image },
-        opponentSkin: oppViewer?.skin ?? null,    // the rival's animal (for the duel sprites)
-        attackerDie, defenderDie, win, amount,
+        opponentSkin: oppViewer?.skin ?? null,         // the rival's animal (for the duel sprites)
+        attackerHearts: atkStart, defenderHearts: defStart,
+        rounds, win, flawless, amount,
         // Weekly money + rank before/after for BOTH duelists → the duel screen shows the same
         // rank+money badge as the strip and slot-rolls/refreshes them concurrently. The
         // attacker's ranks are filled in from the top-level payload (post-roll) in the overlay.
         attackerCoinsBefore: viewer.weekly_coins, attackerCoins: newWeeklyCoins,
         defenderCoinsBefore, defenderCoins, defenderRankBefore, defenderRank,
-        defenderProtected: protectionEngaged ? effectLabel('duel-protect') : null,
-        defenderCard: protectionEngaged ? eventCard('duel-protect') : null,
+        defenderCard: ownsDuelProtect ? eventCard('duel-protect') : null, // shield (+1 heart), shown at the start
       };
     }
   }
@@ -640,13 +710,19 @@ async function processRoll(
     const existing = getHouse(newPos);
     const me = { displayName: viewer.display_name, profileImage: viewer.profile_image ?? '' };
     if (!existing) {
-      // First visitor builds and owns the house.
-      setHouseOwner(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
-      house = { action: 'build', tileId: newPos, owner: me };
+      // First visitor builds and owns the house (level 1 — it grows by USE from here).
+      buildHouse(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
+      house = { action: 'build', tileId: newPos, owner: me, level: 1 };
     } else if (existing.owner_id === twitchId) {
-      // Owner landing on their own house gets a FREE DIE (not coins) — see the dice section.
+      // Owner landing on their own house gets a FREE DIE (not coins) — see the dice section —
+      // AND the visit counts as a USE, so tending your property helps it grow.
       propertyDie = PROPERTY_OWNER_DICE;
-      house = { action: 'collect', tileId: newPos, dice: PROPERTY_OWNER_DICE, owner: me };
+      const used = addHouseUse(newPos, PROPERTY_USES_PER_LEVEL, PROPERTY_MAX_LEVEL);
+      house = {
+        action: 'collect', tileId: newPos, dice: PROPERTY_OWNER_DICE, owner: me,
+        level: used?.level ?? existing.level, leveledUp: used?.leveledUp ?? false,
+        levelName: houseLevelName(used?.level ?? existing.level),
+      };
     } else {
       // Different visitor: roll a die. A 6 (or a 🗝️ guaranteed-steal card) seizes the
       // house — unless the owner holds a 🏡 protect card, which downgrades it to rent.
@@ -659,9 +735,12 @@ async function processRoll(
       const dieAloneSteals = houseDie === HOUSE_STEAL_ROLL && !ownerProtected;
       const steal = cardSteal || dieAloneSteals;
       if (steal) {
-        setHouseOwner(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
+        // The thief INHERITS the level (the building stands) but the progress resets — a
+        // steal is not a "use". stealHouse keeps level, resets progress.
+        stealHouse(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
         house = {
-          action: 'steal', tileId: newPos, die: houseDie, oldOwner: owner, owner: me,
+          action: 'steal', tileId: newPos, die: houseDie, oldOwner: owner, owner: me, level: existing.level,
+          levelName: houseLevelName(existing.level),
           // The card is the reason whenever the dice alone wouldn't have stolen it
           // (a non-6, or a 6 that protect would have blocked).
           forcedBy: cardSteal && !dieAloneSteals ? effectLabel('house-steal') : null,
@@ -672,7 +751,8 @@ async function processRoll(
         if (cardSteal) consumeKind(twitchId, 'house-steal');                       // 🗝️ used up
         if (cardSteal && ownerProtected) consumeKind(existing.owner_id, 'house-protect'); // 🏡 shattered
       } else {
-        const baseAmount = Math.floor(viewer.coins * HOUSE_RENT_PERCENT);
+        // Rent scales with the house's LEVEL (a Grand Hotel charges more than a cottage).
+        const baseAmount = Math.floor(viewer.coins * houseRentForLevel(existing.level));
         let amount = baseAmount;
         if (baseAmount > 0) {
           // Visitor's loss card reduces what they pay; owner's gain card boosts the receipt.
@@ -687,8 +767,12 @@ async function processRoll(
         }
         const protectBlocked = houseDie === HOUSE_STEAL_ROLL && ownerProtected;
         if (protectBlocked) consumeKind(existing.owner_id, 'house-protect'); // 🏡 blocked a die-6 → used up
+        // Rent paid in is a USE → grows the OWNER's house. (A blocked die-6 still "did business".)
+        const used = addHouseUse(newPos, PROPERTY_USES_PER_LEVEL, PROPERTY_MAX_LEVEL);
         house = {
           action: 'rent', tileId: newPos, die: houseDie, amount, owner, visitor: me,
+          level: used?.level ?? existing.level, leveledUp: used?.leveledUp ?? false,
+          levelName: houseLevelName(used?.level ?? existing.level),
           blockedBy: protectBlocked ? effectLabel('house-protect') : null,
           protectCard: protectBlocked ? eventCard('house-protect') : null,
         };
@@ -703,12 +787,18 @@ async function processRoll(
     const existing = getCafe(newPos);
     const me = { displayName: viewer.display_name, profileImage: viewer.profile_image ?? '' };
     if (!existing) {
-      setCafeOwner(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
-      cafe = { action: 'build', tileId: newPos, owner: me };
+      buildCafe(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
+      cafe = { action: 'build', tileId: newPos, owner: me, level: 1 };
     } else if (existing.owner_id === twitchId) {
-      // Owner landing on their own cafe gets a FREE DIE (not coins) — see the dice section.
+      // Owner landing on their own cafe gets a FREE DIE (not coins) — see the dice section —
+      // AND the visit counts as a USE (grows the cafe).
       propertyDie = PROPERTY_OWNER_DICE;
-      cafe = { action: 'own', tileId: newPos, dice: PROPERTY_OWNER_DICE, owner: me };
+      const used = addCafeUse(newPos, PROPERTY_USES_PER_LEVEL, PROPERTY_MAX_LEVEL);
+      cafe = {
+        action: 'own', tileId: newPos, dice: PROPERTY_OWNER_DICE, owner: me,
+        level: used?.level ?? existing.level, leveledUp: used?.leveledUp ?? false,
+        levelName: cafeLevelName(used?.level ?? existing.level),
+      };
     } else {
       // Landing on someone ELSE's cafe tries to SEIZE it. Event-card precedence mirrors the
       // house: a 🗝️ `house-steal` card ALWAYS takes it (overriding protection); a 🏡
@@ -719,12 +809,14 @@ async function processRoll(
       const ownerProtected = ownsEffectKind(getViewerCardCounts(existing.owner_id), 'house-protect');
       const steal = cardSteal || !ownerProtected;
       if (steal) {
-        setCafeOwner(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
+        // Inherit the level (storefront stands), reset progress — a steal is not a use.
+        stealCafe(newPos, twitchId, viewer.display_name, viewer.profile_image ?? '');
         // The 🗝️/🏡 clash only "engages" (and animates) when the key actually beat a shield.
         const overrode = cardSteal && ownerProtected;
         if (overrode) { consumeKind(twitchId, 'house-steal'); consumeKind(existing.owner_id, 'house-protect'); }
         cafe = {
-          action: 'steal', tileId: newPos, oldOwner, owner: me,
+          action: 'steal', tileId: newPos, oldOwner, owner: me, level: existing.level,
+          levelName: cafeLevelName(existing.level),
           forcedBy: overrode ? effectLabel('house-steal') : null,
           stealCard: overrode ? eventCard('house-steal') : null,
           brokeCard: overrode ? eventCard('house-protect') : null,
@@ -733,7 +825,8 @@ async function processRoll(
         // 🏡 protected — the owner keeps their cafe; nothing is seized.
         consumeKind(existing.owner_id, 'house-protect'); // 🏡 defended → used up
         cafe = {
-          action: 'protected', tileId: newPos, owner: oldOwner, visitor: me,
+          action: 'protected', tileId: newPos, owner: oldOwner, visitor: me, level: existing.level,
+          levelName: cafeLevelName(existing.level),
           blockedBy: effectLabel('house-protect'), protectCard: eventCard('house-protect'),
         };
       }
@@ -751,7 +844,8 @@ async function processRoll(
     if (BOARD[pos].type !== 'cafe') continue;
     const c = getCafe(pos);
     if (!c || c.owner_id === twitchId) continue; // unowned, or it's the roller's own cafe
-    const base = Math.min(CAFE_TOLL_CAP, Math.max(CAFE_TOLL_MIN, Math.floor(viewer.coins * CAFE_TOLL_PERCENT)));
+    // The toll CAP scales with the cafe's level (a Grand Cafe can charge more).
+    const base = Math.min(cafeTollCapForLevel(c.level), Math.max(CAFE_TOLL_MIN, Math.floor(viewer.coins * CAFE_TOLL_PERCENT)));
     // Loss cards reduce what's paid (cardCoins returns the softened, still-negative delta).
     const payCC = cardCoins(twitchId, -base);
     let paid = Math.min(-payCC.coins, Math.max(0, newCoins)); // >= 0, can't pay more than you hold
@@ -760,9 +854,12 @@ async function processRoll(
       newWeeklyCoins = Math.max(0, newWeeklyCoins - paid);
       adjustCoins(c.owner_id, paid); // owner receives what was actually paid
     }
+    // A toll paid in is a USE → grows the OWNER's cafe.
+    const used = addCafeUse(pos, PROPERTY_USES_PER_LEVEL, PROPERTY_MAX_LEVEL);
     cafeToll = {
       tileId: pos, owner: { displayName: c.owner_name, profileImage: c.owner_image },
       amount: paid, cardActivation: payCC.activated, // the toll's own card (loss-reducer), animated on the pass
+      level: used?.level ?? c.level, leveledUp: used?.leveledUp ?? false, levelName: cafeLevelName(used?.level ?? c.level),
     };
     break; // a single roll passes at most one cafe (only one cafe tile on the board)
   }
@@ -803,8 +900,37 @@ async function processRoll(
     jackpot = { amount };
   }
 
+  // ── Tile bump (pickpocket): land where OTHER players are resting → rob the RICHEST one ──
+  // tilePlayers (richest-first) rides the payload so the overlay can show their pics on the tile.
+  let tilePlayers: object[] | null = null;
+  let bump: object | null = null;
+  {
+    const residents = getViewersAtPosition(newPos, twitchId);
+    if (residents.length) {
+      tilePlayers = residents.slice(0, 8).map((r) => ({ twitchId: r.twitch_id, displayName: r.display_name, profileImage: r.profile_image, skin: r.skin ?? null }));
+      const target = residents[0]; // richest (query orders by coins desc)
+      const vRankBefore = getWeeklyRank(target.twitch_id);
+      const vWeeklyBefore = target.weekly_coins ?? 0;
+      const amount = Math.min(BUMP_CAP, Math.floor((target.coins ?? 0) * BUMP_PERCENT));
+      if (amount > 0) { adjustCoins(target.twitch_id, -amount); newCoins += amount; newWeeklyCoins += amount; }
+      // The face-off carries BOTH sides' weekly coins/rank so the overlay can tick the two
+      // money labels at the same time (victim ↓, robber ↑). The robber's numbers come off the
+      // roll payload itself (weeklyCoins is the post-mug total since the bump is the last change).
+      bump = {
+        amount,
+        victim: {
+          displayName: target.display_name, profileImage: target.profile_image,
+          rankBefore: vRankBefore, rank: getWeeklyRank(target.twitch_id),
+          coinsBefore: vWeeklyBefore, coinsAfter: Math.max(0, vWeeklyBefore - amount),
+        },
+      };
+    }
+  }
+
   const newTotalTiles = viewer.total_tiles + dice;
   const newLaps = viewer.laps + lapsGained;
+  const newLevel = levelForLaps(newLaps);
+  const leveledUp = newLevel > levelForLaps(viewer.laps); // crossed into a new level this roll
 
   // Spend one die — DAILY first, watchtime second, the one-time welcome bag last.
   let newDaily = viewer.daily_dice;
@@ -822,8 +948,10 @@ async function processRoll(
     else if (spentBucket === 'daily') newDaily = Math.min(newDaily + 1, DICE_CAP);
     else newWelcome += 1;
   }
-  // Landing on your OWN house/cafe pays a free die into the daily bucket (capped).
+  // Landing on your OWN house/cafe pays a free die into the daily bucket (capped). A lap
+  // milestone also drops bonus dice the same way.
   if (propertyDie > 0) newDaily = Math.min(newDaily + propertyDie, DICE_CAP);
+  if (milestoneDice > 0) newDaily = Math.min(newDaily + milestoneDice, DICE_CAP);
   const newDice = newDaily + newWatch + newWelcome;
 
   updateViewerState(twitchId, {
@@ -866,6 +994,14 @@ async function processRoll(
     weeklyRank: getWeeklyRank(twitchId),    // …then the badge refreshes to THIS post-roll rank on settle
     skin: viewer.skin ?? null,              // chosen Fat Animal (null = profile-pic-only)
     newLaps,
+    level: newLevel,                        // weekly level = laps + 1 (for the Lv pill + sparkle trail)
+    levelName: levelTier(newLevel).name,    // tier title (Rookie / Wanderer / …)
+    levelColor: levelTier(newLevel).color,
+    levelTrail: levelTier(newLevel).trail,  // sparkle hop-trail intensity (0 = none)
+    leveledUp,                              // crossed into a new level this roll → level-up burst
+    milestone,                              // lap-milestone reward (booster + bonus dice) or null
+    tilePlayers,                            // other players resting on the landing tile (pics)
+    bump,                                   // the mug result: { victim, amount } or null
     newDice,
     dailyDice: newDaily,
     watchDice: newWatch,
@@ -927,21 +1063,23 @@ async function processRoll(
 }
 
 // ── A full TURN (one redeem / !roll / chat command) ───────────────────────────
-// TWO PHASES:
-//   • DAILY phase — if the player has daily dice, a `!roll` (or `!roll N`) ALWAYS throws ALL of
-//     them in one seamless multi-throw turn; `count` is IGNORED here. (A roll-again refund /
-//     property die tops the daily bucket back up, so the phase naturally continues.)
-//   • WATCH phase — once daily dice are gone, `count` governs the watch/welcome dice: `!roll` = 1
-//     die, `!roll N` / `!rollN` = up to N dice. A redeem is always count 1.
-// Multi-throws play as one sequence — the overlay keeps the board UP between throws, drops it on
-// the last. Debounce lives here so the rapid per-throw loop isn't swallowed (it only guards
-// duplicate external deliveries).
+// Every throw spends in bucket order daily → watch → welcome (processRoll). THREE command shapes:
+//   • bare `!roll` / a redeem (mode 'default') — if you have daily dice, throw the WHOLE daily
+//     bucket in one seamless multi-throw turn; otherwise a single watch/welcome throw. (A roll-again
+//     refund / property die tops the daily bucket back up, so the daily dump naturally continues.)
+//   • `!roll N` / `!rollN` (mode 'count') — up to N throws ACROSS all buckets (so 3 daily + 3 watch
+//     with `!roll 6` rolls all 6), stopping the moment the player runs out. N clamps to MAX_ROLL_COUNT.
+//   • `!roll all` (mode 'all') — deplete EVERY bucket (incl. roll-again refunds) until nothing's left.
+// Multi-throws play as one sequence — the overlay keeps the board UP between throws, drops it on the
+// last (processRoll's seq.last uses the TOTAL newDice, so spanning buckets needs no change there).
+// Debounce lives here so the rapid per-throw loop isn't swallowed (it only guards duplicate deliveries).
 async function processTurn(
   twitchId: string,
   username: string,
   displayName: string,
   profileImage: string,
   count = 1,
+  mode: 'default' | 'count' | 'all' = 'default',
 ): Promise<void> {
   const lastRoll = recentRolls.get(twitchId) ?? 0;
   if (Date.now() - lastRoll < ROLL_DEBOUNCE_MS) return;
@@ -949,27 +1087,38 @@ async function processTurn(
 
   count = Math.max(1, Math.min(Math.floor(count) || 1, MAX_ROLL_COUNT));
   const v = getOrCreateViewer(twitchId, username, displayName, profileImage);
+  const totalLeft = () => { const t = getViewer(twitchId); return t ? t.daily_dice + t.watch_dice + t.welcome_dice : 0; };
 
-  // DAILY phase: throw the WHOLE daily bucket (count ignored). `multi: true` so the board stays up.
-  if (v.daily_dice > 0) {
-    for (let index = 0; index < 60; index++) { // hard cap as a safety net
-      const cur = getViewer(twitchId);
-      if (!cur || cur.daily_dice <= 0) break;
-      const rolled = await processRoll(twitchId, username, displayName, profileImage, { index, multi: true, count: 0, phase: 'daily' });
-      if (!rolled) break; // no dice / failed jail-escape ends the turn early
+  // ── bare `!roll` / redeem: dump the whole DAILY bucket if any, else one watch/welcome throw. ──
+  if (mode === 'default') {
+    if (v.daily_dice > 0) {
+      for (let index = 0; index < 60; index++) { // hard cap as a safety net
+        const cur = getViewer(twitchId);
+        if (!cur || cur.daily_dice <= 0) break;
+        const rolled = await processRoll(twitchId, username, displayName, profileImage, { index, multi: true, count: 0, phase: 'daily' });
+        if (!rolled) break; // no dice / failed jail-escape ends the turn early
+      }
+      return;
+    }
+    await processRoll(twitchId, username, displayName, profileImage, { index: 0, multi: false, count: 1, phase: 'watch' });
+    return;
+  }
+
+  // ── `!roll all`: keep throwing across every bucket (daily→watch→welcome) until all are empty. ──
+  if (mode === 'all') {
+    const multi = totalLeft() > 1;
+    for (let index = 0; index < 100; index++) { // safety cap vs. a runaway roll-again chain
+      if (index > 0 && totalLeft() <= 0) break;
+      const rolled = await processRoll(twitchId, username, displayName, profileImage, { index, multi, count: 100, phase: 'watch' });
+      if (!rolled) break;
     }
     return;
   }
 
-  // WATCH/WELCOME phase: `count` throws, stopping early the moment the player runs out.
+  // ── `!roll N`: up to N throws ACROSS all buckets, stopping the moment the player runs out. ──
   const multi = count > 1;
   for (let index = 0; index < count; index++) {
-    // After the first throw, stop silently once the watch/welcome dice run out. (The first throw
-    // always runs so processRoll can show the no-dice popup if they had none to begin with.)
-    if (index > 0) {
-      const cur = getViewer(twitchId);
-      if (!cur || cur.watch_dice + cur.welcome_dice <= 0) break;
-    }
+    if (index > 0 && totalLeft() <= 0) break; // first throw always runs (so the no-dice popup shows)
     const rolled = await processRoll(twitchId, username, displayName, profileImage, { index, multi, count, phase: 'watch' });
     if (!rolled) break;
   }
@@ -1043,14 +1192,17 @@ app.get('/auth/callback', async (req: any, reply: any) => {
   return reply.redirect('/?auth=success');
 });
 
-// Test roll endpoint (works without Twitch). `?count=N` simulates `!roll N` (default 1).
+// Test roll endpoint (works without Twitch). Bare = `!roll` (dump daily / 1 watch); `?count=N`
+// simulates `!roll N` (up to N across all buckets); `?all=1` simulates `!roll all` (deplete everything).
 app.get('/api/roll', async (req: any, _reply: any) => {
   const q = req.query as Record<string, string>;
   const username = q.username ?? 'TestViewer';
   const twitchId = q.twitchId ?? `test_${username.toLowerCase()}`;
   const profileImage = q.profileImage ?? '';
+  const all = q.all === '1' || q.all === 'true';
   const count = q.count ? Number(q.count) : 1;
-  await processTurn(twitchId, username.toLowerCase(), username, profileImage, count);
+  const mode = all ? 'all' : (q.count ? 'count' : 'default');
+  await processTurn(twitchId, username.toLowerCase(), username, profileImage, count, mode);
   return { ok: true };
 });
 
@@ -1070,7 +1222,11 @@ app.get('/api/test/skip', async (req: any) => {
   return { ok: true };
 });
 
-// Test: preview a Duel (force outcome with ?win=1|0). Pure broadcast, no coin transfer.
+// Test: preview the HP-fight Duel (pure broadcast, NO coin transfer). Params:
+//   ?win=1|0 force the attacker to win/lose · ?flawless=1 winner loses no hearts (40% steal)
+//   ?protect=1 rival's ⚔️ shield → +1 heart · ?broke=1 loser is penniless (nothing to steal)
+//   ?hearts=N override the heart count · ?myskin=/&oppskin= force the two duelists' animals
+//   ?activate=<cardId> the roller's coin card.
 app.get('/api/test/duel', async (req: any) => {
   const q = req.query as Record<string, string>;
   const username = q.username ?? 'TestViewer';
@@ -1081,62 +1237,156 @@ app.get('/api/test/duel', async (req: any) => {
   const opp: any = rivals.length ? rivals[Math.floor(Math.random() * rivals.length)] : null;
   const oppName = opp ? opp.display_name : 'RivalBot';
   const oppImg = opp ? opp.profile_image : '';
-  // ?broke=1 → force a penniless rival (demo "won, but nothing to steal"). Otherwise use
-  // a 400 sample bankroll when the rival is broke, so the WIN/card demo has something to steal.
-  const oppCoins = q.broke === '1' || q.broke === 'true' ? 0 : ((opp && getViewer(opp.twitch_id)?.coins) || 400);
 
-  // ?protect=1 → the rival's ⚔️ duel-protect card repels the attack (forces a loss).
   const protect = q.protect === '1' || q.protect === 'true';
-  // Force the outcome if ?win is given, else random dice. ?win takes precedence over
-  // ?protect for the dice so `protect=1&win=0` exercises "defender wins on the dice,
-  // protect card stays dormant" (the card only engages when the attacker out-rolls).
-  let attackerDie: number, defenderDie: number;
-  if (q.win === '1')         { attackerDie = 6; defenderDie = 2; }
-  else if (q.win === '0')    { attackerDie = 2; defenderDie = 5; }
-  else if (protect)          { attackerDie = 6; defenderDie = 2; } // would win, but repelled
-  else { attackerDie = rollDice(); defenderDie = rollDice(); }
-  const attackerOutrolled = attackerDie > defenderDie;
-  const protectionEngaged = protect && attackerOutrolled;
-  const win = attackerOutrolled && !protect;
-  let amount = win ? Math.floor(oppCoins * 0.25) : 0;
+  const flawless = q.flawless === '1' || q.flawless === 'true';
+  const hearts = q.hearts ? Math.max(1, Number(q.hearts)) : DUEL_HEARTS;
+  const atkStart = hearts, defStart = hearts + (protect ? 1 : 0);
+  // Default to a coin-flip if ?win isn't forced.
+  const win = q.win === '1' ? true : q.win === '0' ? false : Math.random() < 0.5;
 
-  // ?activate=<cardId> → a coin card boosts the steal (preview its activation).
+  // Build a plausible round sequence that ends with the right winner + flawless state.
+  const mk = (hit: 'a' | 'd' | 'parry') => hit === 'a' ? { a: 6, d: 2, hit } : hit === 'd' ? { a: 2, d: 6, hit } : { a: 4, d: 4, hit };
+  const rounds: { a: number; d: number; hit: 'a' | 'd' | 'parry' }[] = [];
+  if (win) {                                   // attacker drops the defender's defStart hearts
+    const dWins = flawless ? 0 : Math.min(atkStart - 1, 2); // hearts the attacker concedes first
+    for (let i = 0; i < dWins; i++) rounds.push(mk('d'));
+    rounds.push(mk('parry'));                  // a tense clash for show
+    for (let i = 0; i < defStart; i++) rounds.push(mk('a'));
+  } else {                                     // defender drops the attacker's atkStart hearts
+    const aWins = flawless ? 0 : Math.min(defStart - 1, 2);
+    for (let i = 0; i < aWins; i++) rounds.push(mk('a'));
+    rounds.push(mk('parry'));
+    for (let i = 0; i < atkStart; i++) rounds.push(mk('d'));
+  }
+
+  // Loser pays a share of THEIR coins (preview only — no real transfer).
+  const loserCoins = q.broke === '1' || q.broke === 'true' ? 0
+    : win ? ((opp && getViewer(opp.twitch_id)?.coins) || 400) : (viewer.coins || 400);
+  const share = flawless ? DUEL_FLAWLESS_SHARE : DUEL_STEAL_SHARE;
+  let amount = Math.floor(loserCoins * share);
+
+  // ?activate=<cardId> → the roller's coin card adjusts the swing (gain on a win, softens a loss).
   let cardActivation: any = null;
-  if (q.activate && CARD_BY_ID[q.activate] && win && amount > 0) {
-    const res = applyCardEffects(amount, [q.activate]);
-    amount = res.coins;
+  if (q.activate && CARD_BY_ID[q.activate] && amount > 0) {
+    const res = applyCardEffects(win ? amount : -amount, [q.activate]);
+    amount = Math.abs(res.coins);
     cardActivation = res.activated;
   }
 
+  const oppCoins = (opp && getViewer(opp.twitch_id)?.weekly_coins) || 400;
+  const delta = win ? amount : -amount; // attacker's coin change
   const target = BOARD.findIndex((t) => t.type === 'duel');
   const dice = 3;
   const fromTile = (target - dice + BOARD.length) % BOARD.length;
   broadcast({
     type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
     dice, fromTile, toTile: target, passedStart: false, effect: resolveTileEffect(BOARD[target]),
-    newCoins: viewer.coins + amount, newLaps: 0, newDice: viewer.daily_dice + viewer.watch_dice,
-    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: Math.max(0, viewer.weekly_coins + amount),
+    newCoins: Math.max(0, viewer.coins + delta), newLaps: 0, newDice: viewer.daily_dice + viewer.watch_dice,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: Math.max(0, viewer.weekly_coins + delta),
     weeklyRankBefore: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     weeklyRank: q.rank ? Number(q.rank) : getWeeklyRank(twitchId),
     dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null, cardActivation,
     skin: q.myskin || viewer.skin || null,   // attacker's animal (?myskin= forces it without equipping)
     duel: {
-      opponent: { displayName: oppName, profileImage: oppImg }, attackerDie, defenderDie, win, amount,
+      opponent: { displayName: oppName, profileImage: oppImg },
       opponentSkin: q.oppskin || (opp ? getViewer(opp.twitch_id)?.skin : null) || null, // ?oppskin= to force
-      // Weekly money + rank before/after for both sides (the test rival uses a 400 sample bankroll).
-      attackerCoinsBefore: viewer.weekly_coins, attackerCoins: Math.max(0, viewer.weekly_coins + amount),
-      defenderCoinsBefore: Math.max(0, oppCoins), defenderCoins: Math.max(0, oppCoins - amount),
+      attackerHearts: atkStart, defenderHearts: defStart, rounds, win, flawless, amount,
+      attackerCoinsBefore: viewer.weekly_coins, attackerCoins: Math.max(0, viewer.weekly_coins + delta),
+      defenderCoinsBefore: Math.max(0, oppCoins), defenderCoins: Math.max(0, oppCoins + (win ? -amount : amount)),
       defenderRankBefore: opp ? getWeeklyRank(opp.twitch_id) : null,
       defenderRank: opp ? getWeeklyRank(opp.twitch_id) : null,
-      defenderProtected: protectionEngaged ? effectLabel('duel-protect') : null,
-      defenderCard: protectionEngaged ? eventCard('duel-protect') : null,
+      defenderCard: protect ? eventCard('duel-protect') : null,
     },
   });
-  return { ok: true, opponent: oppName, attackerDie, defenderDie, win, amount };
+  return { ok: true, opponent: oppName, win, flawless, amount, rounds: rounds.length };
+});
+
+// Test: preview a LAP LEVEL-UP. Broadcasts a roll that passes START at level `laps`+1 so the
+// overlay shows the Lv pill + sparkle trail + (on levelup) the burst + (on a milestone) the
+// bonus dice + pack. ?laps=N · ?levelup=0 to suppress the burst · ?milestone=1 to force one.
+app.get('/api/test/level', async (req: any) => {
+  const q = req.query as Record<string, string>;
+  const username = q.username ?? 'TestViewer';
+  const twitchId = q.twitchId ?? `test_${username.toLowerCase()}`;
+  const viewer = getOrCreateViewer(twitchId, username.toLowerCase(), username, q.profileImage ?? '');
+  const laps = q.laps ? Math.max(1, Number(q.laps)) : 3;
+  const level = levelForLaps(laps);
+  const tier = levelTier(level);
+  const leveledUp = q.levelup !== '0';
+  const salary = salaryFor(laps - 1);
+  const milestone = (q.milestone === '1' || (LEVEL_MILESTONE_LAPS > 0 && laps % LEVEL_MILESTONE_LAPS === 0))
+    ? { laps, level, dice: LEVEL_MILESTONE_DICE, booster: openBooster(twitchId, { size: rollBoosterSize() }) } : null;
+  const dice = 4;
+  const fromTile = (BOARD_SIZE - 2 + BOARD_SIZE) % BOARD_SIZE; // wrap PAST start
+  const toTile = (fromTile + dice) % BOARD_SIZE;
+  broadcast({
+    type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
+    dice, fromTile, toTile, passedStart: true, salary, effect: resolveTileEffect(BOARD[toTile]),
+    newCoins: viewer.coins + salary, newLaps: laps, newDice: viewer.daily_dice + viewer.watch_dice,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: viewer.weekly_coins + salary,
+    weeklyRankBefore: getWeeklyRank(twitchId), weeklyRank: getWeeklyRank(twitchId),
+    skin: q.myskin || viewer.skin || null,
+    level, levelName: tier.name, levelColor: tier.color, levelTrail: tier.trail, leveledUp, milestone,
+    dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null,
+    duel: null, house: null, cafe: null, gamble: null, jackpot: null, startPack: null, cardActivation: null,
+  });
+  return { ok: true, level, tier: tier.name, leveledUp, milestone: !!milestone };
+});
+
+// Test: preview the TILE BUMP (mug). Broadcasts a roll landing on a tile with `victims` other
+// players resting on it; you mug the richest (the first) for `amount`. ?victims=N · ?amount=Y.
+app.get('/api/test/bump', async (req: any) => {
+  const q = req.query as Record<string, string>;
+  const username = q.username ?? 'TestViewer';
+  const twitchId = q.twitchId ?? `test_${username.toLowerCase()}`;
+  const viewer = getOrCreateViewer(twitchId, username.toLowerCase(), username, q.profileImage ?? '');
+  const n = Math.max(1, Math.min(8, q.victims ? Number(q.victims) : 3));
+  const amount = q.amount ? Number(q.amount) : 25;
+  const victimCoins = q.victimCoins ? Number(q.victimCoins) : 820;
+  const sampleNames = ['Goldie', 'Rummo', 'Pip', 'Tato', 'Bex', 'Quill', 'Moss', 'Juno'];
+  // Test-only: a distinct coloured initial avatar per sample resident (real viewers use their
+  // Twitch pic) so the preview's profile icons are tellable apart.
+  const sampleAvatar = (name: string, i: number) => {
+    const cols = ['#e86a6a', '#6a9fe8', '#5ec46a', '#e8b24a', '#b06ae8', '#e86ab0', '#3fc7bd', '#8ac24a'];
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><circle cx='32' cy='32' r='32' fill='${cols[i % cols.length]}'/><text x='32' y='45' font-size='34' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'>${(name[0] || '?').toUpperCase()}</text></svg>`;
+    return 'data:image/svg+xml,' + encodeURIComponent(svg);
+  };
+  // ?skins=1 gives the sample residents Fat Animals (cycling real keys) so you can preview the
+  // little animal NPCs standing on the tile; otherwise they show as profile pics.
+  const animalKeys = (q.skins === '1' || q.skins === 'true') ? getAnimals().map((a) => a.key) : [];
+  const tilePlayers = Array.from({ length: n }, (_, i) => ({
+    displayName: sampleNames[i % sampleNames.length], profileImage: sampleAvatar(sampleNames[i % sampleNames.length], i),
+    skin: animalKeys.length ? animalKeys[i % animalKeys.length] : null,
+  }));
+  const bump = { amount, victim: {
+    displayName: tilePlayers[0].displayName, profileImage: tilePlayers[0].profileImage,
+    rankBefore: 2, rank: 2, coinsBefore: victimCoins, coinsAfter: Math.max(0, victimCoins - amount),
+  } };
+  const dice = 3;
+  const toTile = BOARD.findIndex((t) => t.type === 'coin');
+  const target = toTile >= 0 ? toTile : 1;
+  const fromTile = (target - dice + BOARD.length) % BOARD.length;
+  broadcast({
+    type: 'roll', twitchId, username, displayName: viewer.display_name, profileImage: viewer.profile_image ?? '',
+    dice, fromTile, toTile: target, passedStart: false, effect: { type: 'coin', coins: 0, message: '' },
+    newCoins: viewer.coins + amount, newLaps: viewer.laps, newDice: viewer.daily_dice + viewer.watch_dice,
+    weeklyCoinsBefore: viewer.weekly_coins, weeklyCoins: viewer.weekly_coins + amount,
+    weeklyRankBefore: getWeeklyRank(twitchId), weeklyRank: getWeeklyRank(twitchId),
+    skin: q.myskin || viewer.skin || null,
+    level: levelForLaps(viewer.laps), levelName: levelTier(levelForLaps(viewer.laps)).name,
+    levelColor: levelTier(levelForLaps(viewer.laps)).color, levelTrail: 0, leveledUp: false, milestone: null,
+    tilePlayers, bump,
+    dailyDice: viewer.daily_dice, watchDice: viewer.watch_dice, extraRoll: false, booster: null,
+    duel: null, house: null, cafe: null, gamble: null, jackpot: null, startPack: null, cardActivation: null,
+  });
+  return { ok: true, victims: n, amount };
 });
 
 // Test: preview a House Rent event. ?action=build|collect|rent|steal (default build),
-// optional ?die=1..6. Mutates real house ownership so the board stays consistent.
+// optional ?die=1..6. ?level=1..MAX forces the building level (so you can preview every tier);
+// ?levelup=1 demos a level-up on collect/rent; ?protect=1 (rent) demos a 🏡 blocking a die-6;
+// ?card=1 (steal) demos the 🗝️ override. Mutates real ownership so the board stays consistent.
 app.get('/api/test/house', async (req: any) => {
   const q = req.query as Record<string, string>;
   const username = q.username ?? 'TestViewer';
@@ -1150,37 +1400,51 @@ app.get('/api/test/house', async (req: any) => {
   const landlord = { displayName: 'Landlord', profileImage: '', id: `test_landlord` };
   // ?activate=<cardId> → a coin card adjusts the gain (collect) / loss (rent), to preview it.
   const actCard = q.activate && CARD_BY_ID[q.activate] ? q.activate : null;
+  const level = q.level ? Math.max(1, Math.min(PROPERTY_MAX_LEVEL, Number(q.level))) : 1;
+  const levelUp = q.levelup === '1' || q.levelup === 'true';
+  const lname = houseLevelName(level);
   let cardActivation: any = null;
 
   let house: any;
   if (action === 'build') {
     clearAllHouses(); // fresh empty plot for the demo
-    setHouseOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
-    house = { action: 'build', tileId: target, owner: me };
+    buildHouse(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
+    setHouseLevel(target, level, 0);
+    house = { action: 'build', tileId: target, owner: me, level, levelName: lname };
   } else if (action === 'collect') {
-    // Owner landing on their own house now gets a FREE DIE (not coins).
-    setHouseOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
-    house = { action: 'collect', tileId: target, dice: PROPERTY_OWNER_DICE, owner: me };
+    // Owner landing on their own house gets a FREE DIE (not coins); ?levelup=1 also grows it.
+    buildHouse(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
+    setHouseLevel(target, level, 0);
+    house = { action: 'collect', tileId: target, dice: PROPERTY_OWNER_DICE, owner: me, level, leveledUp: levelUp, levelName: lname };
   } else if (action === 'steal') {
-    setHouseOwner(target, landlord.id, landlord.displayName, landlord.profileImage); // owned by someone else first
-    setHouseOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? ''); // visitor seizes it
+    buildHouse(target, landlord.id, landlord.displayName, landlord.profileImage); // owned by someone else first
+    setHouseLevel(target, level, 0);
+    stealHouse(target, twitchId, viewer.display_name, viewer.profile_image ?? ''); // visitor seizes it (inherits level)
     // ?card=1 → demo a 🗝️ always-steal overriding a 🏡 protected house (non-6 die + forcedBy).
     const viaCard = q.card === '1' || q.card === 'true';
     house = {
       action: 'steal', tileId: target, die: viaCard ? (q.die ? Number(q.die) : 3) : 6,
       oldOwner: { displayName: landlord.displayName, profileImage: landlord.profileImage }, owner: me,
+      level, levelName: lname,
       forcedBy: viaCard ? effectLabel('house-steal') : null,
       stealCard: viaCard ? eventCard('house-steal') : null,
       brokeCard: viaCard ? eventCard('house-protect') : null, // demo always shows the override clash
     };
   } else {
-    // rent (1–5) — for the preview, fall back to a sample amount when the test
-    // viewer has no coins, so the rent-payment animation always has something to show.
-    setHouseOwner(target, landlord.id, landlord.displayName, landlord.profileImage);
-    const die = q.die ? Number(q.die) : (Math.floor(Math.random() * 5) + 1);
-    let amount = Math.floor(viewer.coins * HOUSE_RENT_PERCENT) || 30;
+    // rent — landlord owns at `level`. ?protect=1 → a die-6 blocked by 🏡 (pays rent instead).
+    // Sample amount when the test viewer has no coins, so the payment always animates.
+    buildHouse(target, landlord.id, landlord.displayName, landlord.profileImage);
+    setHouseLevel(target, level, 0);
+    const protectBlocks = q.protect === '1' || q.protect === 'true';
+    const die = protectBlocks ? HOUSE_STEAL_ROLL : (q.die ? Number(q.die) : (Math.floor(Math.random() * 5) + 1));
+    let amount = Math.floor(viewer.coins * houseRentForLevel(level)) || 30;
     if (actCard) { const res = applyCardEffects(-amount, [actCard]); amount = -res.coins; cardActivation = res.activated; } // loss card reduces what's paid
-    house = { action: 'rent', tileId: target, die, amount, owner: { displayName: landlord.displayName, profileImage: landlord.profileImage }, visitor: me };
+    house = {
+      action: 'rent', tileId: target, die, amount, level, leveledUp: levelUp, levelName: lname,
+      owner: { displayName: landlord.displayName, profileImage: landlord.profileImage }, visitor: me,
+      blockedBy: protectBlocks ? effectLabel('house-protect') : null,
+      protectCard: protectBlocks ? eventCard('house-protect') : null,
+    };
   }
 
   const dice = 2;
@@ -1199,9 +1463,10 @@ app.get('/api/test/house', async (req: any) => {
   return { ok: true, house };
 });
 
-// Test: preview a Cafe event. ?action=build|steal|toll|own (default build). build/steal/own
-// mutate real cafe ownership (so the board stays consistent); toll mutates real coins like a
-// real pass-by. ?amount= forces the toll; ?activate=<cardId> previews a loss card on the toll.
+// Test: preview a Cafe event. ?action=build|steal|toll|own|protected (default build).
+// ?level=1..MAX forces the storefront level; ?levelup=1 demos a level-up on own/toll;
+// ?protect=1 (owner 🏡) / ?card=1 (visitor 🗝️) for the steal clash. build/steal/own mutate
+// real ownership; toll mutates real coins. ?amount= forces the toll; ?activate=<cardId> a loss card.
 app.get('/api/test/cafe', async (req: any) => {
   const q = req.query as Record<string, string>;
   const username = q.username ?? 'TestViewer';
@@ -1213,6 +1478,9 @@ app.get('/api/test/cafe', async (req: any) => {
   if (target < 0 || BOARD[target]?.type !== 'cafe') return { ok: false, error: 'no cafe tile' };
   const me = { displayName: viewer.display_name, profileImage: viewer.profile_image ?? '' };
   const landlord = { displayName: 'CafeBot', profileImage: '', id: `test_cafebot` };
+  const level = q.level ? Math.max(1, Math.min(PROPERTY_MAX_LEVEL, Number(q.level))) : 1;
+  const levelUp = q.levelup === '1' || q.levelup === 'true';
+  const clname = cafeLevelName(level);
 
   let cafe: any = null;
   let cafeToll: any = null;
@@ -1222,39 +1490,43 @@ app.get('/api/test/cafe', async (req: any) => {
 
   if (action === 'build') {
     clearAllCafes();
-    setCafeOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
-    cafe = { action: 'build', tileId: target, owner: me };
+    buildCafe(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
+    setCafeLevel(target, level, 0);
+    cafe = { action: 'build', tileId: target, owner: me, level, levelName: clname };
   } else if (action === 'own') {
-    setCafeOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
-    cafe = { action: 'own', tileId: target, dice: PROPERTY_OWNER_DICE, owner: me };
+    buildCafe(target, twitchId, viewer.display_name, viewer.profile_image ?? '');
+    setCafeLevel(target, level, 0);
+    cafe = { action: 'own', tileId: target, dice: PROPERTY_OWNER_DICE, owner: me, level, leveledUp: levelUp, levelName: clname };
     newDice += PROPERTY_OWNER_DICE; // preview the free-die count bump
   } else if (action === 'steal' || action === 'protected') {
-    setCafeOwner(target, landlord.id, landlord.displayName, landlord.profileImage); // owned by someone else first
+    buildCafe(target, landlord.id, landlord.displayName, landlord.profileImage); // owned by someone else first
+    setCafeLevel(target, level, 0);
     const owner = { displayName: landlord.displayName, profileImage: landlord.profileImage };
     // ?protect=1 → owner has 🏡 (blocks a plain steal). ?card=1 → visitor has 🗝️ (overrides 🏡).
     const ownerProtected = q.protect === '1' || q.protect === 'true' || action === 'protected';
     const viaCard = q.card === '1' || q.card === 'true';
     const steal = viaCard || !ownerProtected;
     if (steal) {
-      setCafeOwner(target, twitchId, viewer.display_name, viewer.profile_image ?? ''); // visitor seizes it
+      stealCafe(target, twitchId, viewer.display_name, viewer.profile_image ?? ''); // visitor seizes it (inherits level)
       const overrode = viaCard && ownerProtected;
       cafe = {
-        action: 'steal', tileId: target, oldOwner: owner, owner: me,
+        action: 'steal', tileId: target, oldOwner: owner, owner: me, level, levelName: clname,
         forcedBy: overrode ? effectLabel('house-steal') : null,
         stealCard: overrode ? eventCard('house-steal') : null,
         brokeCard: overrode ? eventCard('house-protect') : null,
       };
     } else {
       cafe = {
-        action: 'protected', tileId: target, owner, visitor: me,
+        action: 'protected', tileId: target, owner, visitor: me, level, levelName: clname,
         blockedBy: effectLabel('house-protect'), protectCard: eventCard('house-protect'),
       };
     }
   } else {
     // toll — a different player owns the cafe; the viewer "passes" it and pays.
-    setCafeOwner(target, landlord.id, landlord.displayName, landlord.profileImage);
+    buildCafe(target, landlord.id, landlord.displayName, landlord.profileImage);
+    setCafeLevel(target, level, 0);
     const base = q.amount ? Number(q.amount)
-      : Math.min(CAFE_TOLL_CAP, Math.max(CAFE_TOLL_MIN, Math.floor(viewer.coins * CAFE_TOLL_PERCENT)));
+      : Math.min(cafeTollCapForLevel(level), Math.max(CAFE_TOLL_MIN, Math.floor(viewer.coins * CAFE_TOLL_PERCENT)));
     // ?activate=<cardId> → preview a loss card softening the toll.
     let cardActivation: any = null;
     let paid = base;
@@ -1265,7 +1537,7 @@ app.get('/api/test/cafe', async (req: any) => {
     newCoins = Math.max(0, viewer.coins - paid);
     newWeekly = Math.max(0, viewer.weekly_coins - paid);
     if (paid > 0) adjustCoins(landlord.id, paid);
-    cafeToll = { tileId: target, owner: { displayName: landlord.displayName, profileImage: landlord.profileImage }, amount: paid, cardActivation };
+    cafeToll = { tileId: target, owner: { displayName: landlord.displayName, profileImage: landlord.profileImage }, amount: paid, cardActivation, level, leveledUp: levelUp, levelName: clname };
   }
 
   // For build/steal/own land ON the cafe; for a toll, land two tiles past it (a "pass").
@@ -1561,7 +1833,7 @@ app.get('/api/inventory', async (req: any) => {
 });
 app.get('/api/collection', async (req: any) => {
   const id = (req.query as any).twitchId as string;
-  return buildCollection(getViewerCardCounts(id ?? ''));
+  return buildCollection(getViewerCollection(id ?? '')); // permanent collection (ever-owned)
 });
 
 // Test: open a booster — plays the rip/fan animation. Optional ?rarity=1..5 forces the
